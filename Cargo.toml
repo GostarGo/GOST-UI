@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -29,8 +29,6 @@ gost-render-gpu = { path = "crates/gost-render-gpu" }
 gost-render-cpu = { path = "crates/gost-render-cpu" }
 gost-widgets = { path = "crates/gost-widgets" }
 gost-runtime = { path = "crates/gost-runtime" }
-gost-ui = { path = "crates/gost-ui" }
-gost-platform = { path = "crates/gost-platform" }
 
 taffy = "0.15.1"
 tiny-skia = "0.12.0"
