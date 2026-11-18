@@ -1,0 +1,17 @@
+/target
+/.cargo-home
+/.tools
+*.log
+.cargo-tmp/
+.podman/
+
+/web/pkg/
+
+/dist/
+
+__pycache__/
+
+/android/gameactivity/.gradle/
+/android/gameactivity/app/build/
+/android/gameactivity/app/src/main/jniLibs/
+/android/gameactivity/local.properties

@@ -1,0 +1,566 @@
+//! tiny-skia CPU renderer: gradients, rounded clipping, text and PNG snapshots.
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::path::Path as FsPath;
+use std::rc::Rc;
+
+use gost_core::geometry::{Corners, Point, Rect, Size};
+use gost_core::paint::{Border, Gradient, GradientStop, Paint as CorePaint, Shadow};
+use gost_core::path::{IconData, PathCommand};
+use gost_core::style::TextAlign;
+use gost_render::{Primitive, Renderer};
+use gost_text::{FontRegistry, RasterizedGlyph};
+use tiny_skia::{
+    Color as TsColor, FillRule, LinearGradient, Paint as TsPaint, Path, PathBuilder, Pixmap,
+    RadialGradient, Shader, SpreadMode, Stroke, SweepGradient, Transform,
+};
+
+#[derive(Debug)]
+pub enum RenderError {
+    Io(std::io::Error),
+    Png(String),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "io: {error}"),
+            Self::Png(error) => write!(f, "png: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+type GlyphCacheKey = (char, u16, u32);
+
+struct ClipRegion {
+    rect: Rect,
+    mask: tiny_skia::Mask,
+}
+
+pub struct CpuRenderer {
+    pixmap: Pixmap,
+    fonts: Rc<FontRegistry>,
+    clips: Vec<ClipRegion>,
+    glyphs: HashMap<GlyphCacheKey, RasterizedGlyph>,
+    damage_active: bool,
+}
+
+impl CpuRenderer {
+    pub fn new(width: u32, height: u32, fonts: Rc<FontRegistry>) -> Self {
+        let pixmap = Pixmap::new(width.max(1), height.max(1)).expect("pixmap allocation");
+        Self {
+            pixmap,
+            fonts,
+            clips: Vec::new(),
+            glyphs: HashMap::new(),
+            damage_active: false,
+        }
+    }
+
+    pub fn pixmap(&self) -> &Pixmap {
+        &self.pixmap
+    }
+
+    pub fn save_png(&self, path: impl AsRef<FsPath>) -> Result<(), RenderError> {
+        let bytes = self
+            .pixmap
+            .encode_png()
+            .map_err(|error| RenderError::Png(error.to_string()))?;
+        std::fs::write(path, bytes).map_err(RenderError::Io)
+    }
+
+    fn fill_path(&mut self, path: &Path, paint: &CorePaint, rect: Rect) {
+        let Some(shader) = shader_for(paint, rect) else {
+            return;
+        };
+        let mut ts_paint = TsPaint {
+            shader,
+            anti_alias: true,
+            ..TsPaint::default()
+        };
+        ts_paint.force_hq_pipeline = false;
+        let mask = self.clips.last().map(|clip| &clip.mask);
+        self.pixmap.fill_path(
+            path,
+            &ts_paint,
+            FillRule::Winding,
+            Transform::identity(),
+            mask,
+        );
+    }
+
+    fn stroke_path(&mut self, path: &Path, border: Border, opacity: f32) {
+        if border.width <= 0.0 {
+            return;
+        }
+        let color = border
+            .color
+            .with_alpha_f32(f32::from(border.color.a) / 255.0 * opacity);
+        let paint = TsPaint {
+            shader: Shader::SolidColor(to_ts_color(color)),
+            anti_alias: true,
+            ..TsPaint::default()
+        };
+        let stroke = Stroke {
+            width: border.width,
+            ..Stroke::default()
+        };
+        let mask = self.clips.last().map(|clip| &clip.mask);
+        self.pixmap
+            .stroke_path(path, &paint, &stroke, Transform::identity(), mask);
+    }
+
+    fn push_clip(&mut self, rect: Rect, radius: Corners) {
+        let rect = match self.clips.last() {
+            Some(current) => current.rect.intersect(rect),
+            None => rect,
+        };
+        let Some(path) = round_rect_path(rect, radius) else {
+            return;
+        };
+        let mut mask =
+            tiny_skia::Mask::new(self.pixmap.width(), self.pixmap.height()).expect("clip mask");
+        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        self.clips.push(ClipRegion { rect, mask });
+    }
+
+    fn clip_mask(&self) -> Option<&tiny_skia::Mask> {
+        self.clips.last().map(|clip| &clip.mask)
+    }
+
+    fn clip_rect(&self) -> Option<Rect> {
+        self.clips.last().map(|clip| clip.rect)
+    }
+
+    fn draw_shadow(&mut self, rect: Rect, radius: Corners, shadow: Shadow, opacity: f32) {
+        if shadow.color.a == 0 || opacity <= 0.0 {
+            return;
+        }
+        let steps: usize = if shadow.blur <= 14.0 { 4 } else { 6 };
+        let base_alpha = f32::from(shadow.color.a) / 255.0 * opacity;
+        let mask = self.clip_mask().cloned();
+        for step in 0..steps {
+            let t = step as f32 / (steps.saturating_sub(1).max(1)) as f32;
+            let grow = shadow.spread + shadow.blur * t * 0.55;
+            let alpha = base_alpha * (1.0 - t).powi(2) * 0.22;
+            if alpha <= 0.001 {
+                continue;
+            }
+            let shadow_rect = Rect::new(
+                rect.x + shadow.offset_x - grow,
+                rect.y + shadow.offset_y - grow,
+                rect.width + grow * 2.0,
+                rect.height + grow * 2.0,
+            );
+            let Some(path) = round_rect_path(shadow_rect, radius) else {
+                continue;
+            };
+            let paint = TsPaint {
+                shader: Shader::SolidColor(to_ts_color(shadow.color.with_alpha_f32(alpha))),
+                anti_alias: true,
+                ..TsPaint::default()
+            };
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                mask.as_ref(),
+            );
+        }
+    }
+
+    fn draw_icon(&mut self, rect: Rect, data: &IconData, color: gost_core::Color, opacity: f32) {
+        if rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        let sx = rect.width / data.view_box.width.max(1.0);
+        let sy = rect.height / data.view_box.height.max(1.0);
+        let color = color.with_alpha_f32(f32::from(color.a) / 255.0 * opacity);
+        let scale = (sx + sy) * 0.5;
+        for shape in &data.shapes {
+            let mut builder = PathBuilder::new();
+            let mut started = false;
+            for command in &shape.path.commands {
+                match *command {
+                    PathCommand::MoveTo(point) => {
+                        builder.move_to(rect.x + point.x * sx, rect.y + point.y * sy);
+                        started = true;
+                    }
+                    PathCommand::LineTo(point) => {
+                        builder.line_to(rect.x + point.x * sx, rect.y + point.y * sy);
+                    }
+                    PathCommand::QuadTo(control, point) => {
+                        builder.quad_to(
+                            rect.x + control.x * sx,
+                            rect.y + control.y * sy,
+                            rect.x + point.x * sx,
+                            rect.y + point.y * sy,
+                        );
+                    }
+                    PathCommand::CubicTo(c1, c2, point) => {
+                        builder.cubic_to(
+                            rect.x + c1.x * sx,
+                            rect.y + c1.y * sy,
+                            rect.x + c2.x * sx,
+                            rect.y + c2.y * sy,
+                            rect.x + point.x * sx,
+                            rect.y + point.y * sy,
+                        );
+                    }
+                    PathCommand::Close => builder.close(),
+                }
+            }
+            if !started {
+                continue;
+            }
+            let Some(path) = builder.finish() else {
+                continue;
+            };
+            if shape.fill {
+                let paint = CorePaint::Solid(color);
+                self.fill_path(&path, &paint, rect);
+            }
+            if let Some(width) = shape.stroke {
+                let paint = TsPaint {
+                    shader: Shader::SolidColor(to_ts_color(color)),
+                    anti_alias: true,
+                    ..TsPaint::default()
+                };
+                let stroke = Stroke {
+                    width: (width * scale).max(0.5),
+                    line_cap: tiny_skia::LineCap::Round,
+                    line_join: tiny_skia::LineJoin::Round,
+                    ..Stroke::default()
+                };
+                let mask = self.clips.last().map(|clip| &clip.mask);
+                self.pixmap
+                    .stroke_path(&path, &paint, &stroke, Transform::identity(), mask);
+            }
+        }
+    }
+
+    fn draw_text(
+        &mut self,
+        rect: Rect,
+        text: &str,
+        style: &gost_core::style::TextStyle,
+        color: gost_core::Color,
+        opacity: f32,
+    ) {
+        let layout = self.fonts.layout(text, style, Some(rect.width));
+        let align_offset = match style.align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => (rect.width - layout.size.width).max(0.0) * 0.5,
+            TextAlign::Right => (rect.width - layout.size.width).max(0.0),
+        };
+        let clip = self.clip_rect();
+        let y_offset = ((rect.height - layout.size.height) * 0.5).max(0.0);
+        for line in &layout.lines {
+            for glyph in &line.glyphs {
+                let Some(raster) = self.glyph(glyph.ch, style) else {
+                    continue;
+                };
+                let x = rect.x + align_offset + glyph.x + raster.left as f32;
+                let y = rect.y + y_offset + line.baseline + raster.top as f32;
+                self.blend_bitmap(
+                    x.round() as i32,
+                    y.round() as i32,
+                    raster.width,
+                    raster.height,
+                    &raster.bitmap,
+                    color,
+                    opacity,
+                    clip,
+                );
+            }
+        }
+    }
+
+    fn glyph(&mut self, ch: char, style: &gost_core::style::TextStyle) -> Option<RasterizedGlyph> {
+        let key = (ch, style.weight.number(), style.size.to_bits());
+        if let Some(cached) = self.glyphs.get(&key) {
+            return Some(cached.clone());
+        }
+        let raster = self.fonts.rasterize(ch, style);
+        if raster.width == 0 || raster.height == 0 {
+            return None;
+        }
+        self.glyphs.insert(key, raster.clone());
+        Some(raster)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blend_bitmap(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: usize,
+        height: usize,
+        bitmap: &[u8],
+        color: gost_core::Color,
+        opacity: f32,
+        clip: Option<Rect>,
+    ) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let pixmap_width = self.pixmap.width() as i32;
+        let pixmap_height = self.pixmap.height() as i32;
+        let base_alpha = f32::from(color.a) / 255.0 * opacity;
+        let data = self.pixmap.data_mut();
+        for row in 0..height {
+            let py = y + row as i32;
+            if py < 0 || py >= pixmap_height {
+                continue;
+            }
+            for col in 0..width {
+                let px = x + col as i32;
+                if px < 0 || px >= pixmap_width {
+                    continue;
+                }
+                if let Some(clip) = clip
+                    && !clip.contains(Point::new(px as f32 + 0.5, py as f32 + 0.5))
+                {
+                    continue;
+                }
+                let coverage = f32::from(bitmap[row * width + col]) / 255.0;
+                let src_a = base_alpha * coverage;
+                if src_a <= 0.0 {
+                    continue;
+                }
+                let index = ((py as usize * pixmap_width as usize) + px as usize) * 4;
+                let dst_a = f32::from(data[index + 3]) / 255.0;
+                let out_a = src_a + dst_a * (1.0 - src_a);
+                let src_r = f32::from(color.r) / 255.0 * src_a;
+                let src_g = f32::from(color.g) / 255.0 * src_a;
+                let src_b = f32::from(color.b) / 255.0 * src_a;
+                let dst_r = f32::from(data[index]) / 255.0;
+                let dst_g = f32::from(data[index + 1]) / 255.0;
+                let dst_b = f32::from(data[index + 2]) / 255.0;
+                data[index] = ((src_r + dst_r * (1.0 - src_a)) * 255.0).round() as u8;
+                data[index + 1] = ((src_g + dst_g * (1.0 - src_a)) * 255.0).round() as u8;
+                data[index + 2] = ((src_b + dst_b * (1.0 - src_a)) * 255.0).round() as u8;
+                data[index + 3] = (out_a * 255.0).round() as u8;
+            }
+        }
+    }
+}
+
+impl CpuRenderer {
+    /// Starts a partial repaint. Returns false when the pixmap was resized and
+    /// a full repaint is required.
+    pub fn begin_damage(&mut self, size: Size, damage: gost_core::Rect) -> bool {
+        let width = size.width.max(1.0) as u32;
+        let height = size.height.max(1.0) as u32;
+        if self.pixmap.width() != width || self.pixmap.height() != height {
+            self.begin(size);
+            return false;
+        }
+        self.clips.clear();
+        self.damage_active = false;
+        let rect = gost_core::Rect::new(
+            damage.x.floor(),
+            damage.y.floor(),
+            damage.width.ceil(),
+            damage.height.ceil(),
+        );
+        let Some(path) = round_rect_path(rect, gost_core::Corners::default()) else {
+            return true;
+        };
+        let mut mask =
+            tiny_skia::Mask::new(self.pixmap.width(), self.pixmap.height()).expect("damage mask");
+        // Hard edge: antialiased clip edges double-blend at the boundary.
+        mask.fill_path(&path, FillRule::Winding, false, Transform::identity());
+        self.clips.push(ClipRegion { rect, mask });
+        self.damage_active = true;
+        true
+    }
+}
+
+impl Renderer for CpuRenderer {
+    fn begin(&mut self, size: Size) {
+        self.damage_active = false;
+        if self.pixmap.width() != size.width.max(1.0) as u32
+            || self.pixmap.height() != size.height.max(1.0) as u32
+        {
+            self.pixmap = Pixmap::new(size.width.max(1.0) as u32, size.height.max(1.0) as u32)
+                .expect("pixmap allocation");
+        }
+        self.pixmap.fill(TsColor::TRANSPARENT);
+        self.clips.clear();
+    }
+
+    fn draw(&mut self, primitive: &Primitive) {
+        match primitive {
+            Primitive::Shadow {
+                rect,
+                radius,
+                shadow,
+                opacity,
+            } => self.draw_shadow(*rect, *radius, *shadow, *opacity),
+            Primitive::Fill {
+                rect,
+                radius,
+                paint,
+            } => {
+                if let Some(path) = round_rect_path(*rect, *radius) {
+                    self.fill_path(&path, paint, *rect);
+                }
+            }
+            Primitive::Stroke {
+                rect,
+                radius,
+                border,
+                opacity,
+            } => {
+                if let Some(path) = round_rect_path(*rect, *radius) {
+                    self.stroke_path(&path, *border, *opacity);
+                }
+            }
+            Primitive::Icon {
+                rect,
+                data,
+                color,
+                opacity,
+            } => self.draw_icon(*rect, data, *color, *opacity),
+            Primitive::Text {
+                rect,
+                text,
+                style,
+                color,
+                opacity,
+            } => self.draw_text(*rect, text, style, *color, *opacity),
+            Primitive::PushClip { rect, radius } => self.push_clip(*rect, *radius),
+            Primitive::PopClip => {
+                self.clips.pop();
+            }
+        }
+    }
+
+    fn end(&mut self) {
+        if self.damage_active {
+            self.clips.pop();
+            self.damage_active = false;
+        }
+    }
+}
+
+fn to_ts_color(color: gost_core::Color) -> TsColor {
+    TsColor::from_rgba8(color.r, color.g, color.b, color.a)
+}
+
+fn to_ts_stops(stops: &[GradientStop]) -> Vec<tiny_skia::GradientStop> {
+    stops
+        .iter()
+        .map(|stop| tiny_skia::GradientStop::new(stop.offset, to_ts_color(stop.color)))
+        .collect()
+}
+
+fn shader_for(paint: &CorePaint, rect: Rect) -> Option<Shader<'static>> {
+    match paint {
+        CorePaint::Solid(color) => {
+            if color.a == 0 {
+                None
+            } else {
+                Some(Shader::SolidColor(to_ts_color(*color)))
+            }
+        }
+        CorePaint::Gradient(gradient) => {
+            let transform = Transform::from_translate(rect.x, rect.y);
+            match gradient {
+                Gradient::Linear { start, end, stops } => LinearGradient::new(
+                    tiny_skia::Point::from_xy(start.x, start.y),
+                    tiny_skia::Point::from_xy(end.x, end.y),
+                    to_ts_stops(stops),
+                    SpreadMode::Pad,
+                    transform,
+                ),
+                Gradient::Radial {
+                    center,
+                    radius,
+                    stops,
+                } => RadialGradient::new(
+                    tiny_skia::Point::from_xy(center.x, center.y),
+                    0.0,
+                    tiny_skia::Point::from_xy(center.x, center.y),
+                    *radius,
+                    to_ts_stops(stops),
+                    SpreadMode::Pad,
+                    transform,
+                ),
+                Gradient::Sweep {
+                    center,
+                    start_angle,
+                    end_angle,
+                    stops,
+                } => SweepGradient::new(
+                    tiny_skia::Point::from_xy(center.x, center.y),
+                    start_angle.to_radians(),
+                    end_angle.to_radians(),
+                    to_ts_stops(stops),
+                    SpreadMode::Pad,
+                    transform,
+                ),
+            }
+        }
+    }
+}
+
+pub fn round_rect_path(rect: Rect, radius: Corners) -> Option<Path> {
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return None;
+    }
+    let max_radius = rect.width.min(rect.height) * 0.5;
+    let tl = radius.top_left.clamp(0.0, max_radius);
+    let tr = radius.top_right.clamp(0.0, max_radius);
+    let br = radius.bottom_right.clamp(0.0, max_radius);
+    let bl = radius.bottom_left.clamp(0.0, max_radius);
+
+    let mut builder = PathBuilder::new();
+    let k = 0.552_284_8;
+    builder.move_to(rect.x + tl, rect.y);
+    builder.line_to(rect.x + rect.width - tr, rect.y);
+    builder.cubic_to(
+        rect.x + rect.width - tr + tr * k,
+        rect.y,
+        rect.x + rect.width,
+        rect.y + tr - tr * k,
+        rect.x + rect.width,
+        rect.y + tr,
+    );
+    builder.line_to(rect.x + rect.width, rect.y + rect.height - br);
+    builder.cubic_to(
+        rect.x + rect.width,
+        rect.y + rect.height - br + br * k,
+        rect.x + rect.width - br + br * k,
+        rect.y + rect.height,
+        rect.x + rect.width - br,
+        rect.y + rect.height,
+    );
+    builder.line_to(rect.x + bl, rect.y + rect.height);
+    builder.cubic_to(
+        rect.x + bl - bl * k,
+        rect.y + rect.height,
+        rect.x,
+        rect.y + rect.height - bl + bl * k,
+        rect.x,
+        rect.y + rect.height - bl,
+    );
+    builder.line_to(rect.x, rect.y + tl);
+    builder.cubic_to(
+        rect.x,
+        rect.y + tl - tl * k,
+        rect.x + tl - tl * k,
+        rect.y,
+        rect.x + tl,
+        rect.y,
+    );
+    builder.close();
+
+    builder.finish()
+}

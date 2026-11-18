@@ -1,0 +1,12 @@
+[package]
+name = "gost-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gost-core.workspace = true
+gost-text.workspace = true
+gost-render.workspace = true
+gost-render-cpu.workspace = true

@@ -1,0 +1,28 @@
+[advisories]
+yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is pulled by ab_glyph; switching to skrifa is tracked separately" },
+]
+
+[licenses]
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "Unlicense",
+  "0BSD",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
