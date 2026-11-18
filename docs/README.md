@@ -15,5 +15,6 @@
 | [PERFORMANCE](PERFORMANCE.md) | бюджеты и методика |
 | [MIGRATION](MIGRATION.md) | перенос с 0.5 |
 | [DECISIONS](DECISIONS.md) | ADR |
+| [VERSIONING](VERSIONING.md) | SemVer, changelog, релизы |
 | [AGENT-GUIDE](AGENT-GUIDE.md) | как агенту собирать UI |
 
