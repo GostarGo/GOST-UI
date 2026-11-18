@@ -1,0 +1,819 @@
+//! Native winit backend with CPU (softbuffer) and optional GPU (wgpu) presenters.
+
+#![forbid(unsafe_code)]
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[cfg(feature = "accessibility")]
+use accesskit::{
+    Action, ActionHandler, ActionRequest, ActivationHandler as A11yActivation,
+    DeactivationHandler as A11yDeactivation, Node, NodeId as A11yNodeId, Role as A11yRole, TreeId,
+    TreeInfo, TreeUpdate,
+};
+#[cfg(feature = "accessibility")]
+use accesskit_winit::Adapter as A11yAdapter;
+use gost_core::{Element, Key, Size, Theme};
+use gost_runtime::UiRuntime;
+use softbuffer::{Context, Surface};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+#[cfg(all(target_os = "android", feature = "game-activity"))]
+use winit::platform::android::ActiveEventLoopExtAndroid;
+#[cfg(target_os = "android")]
+use winit::platform::android::EventLoopBuilderExtAndroid;
+#[cfg(target_os = "android")]
+use winit::platform::android::activity::AndroidApp;
+use winit::window::{Window, WindowId};
+
+#[cfg(feature = "gpu")]
+use gost_render_gpu::GpuSurface;
+
+pub trait PlatformApp {
+    fn theme(&self) -> Theme;
+    fn view(&self, theme: &Theme, size: Size) -> Element;
+    fn on_key(&mut self, _key: Key) -> bool {
+        false
+    }
+
+    fn on_text(&mut self, _text: &str) -> bool {
+        false
+    }
+
+    /// Whether a text field wants the soft keyboard.
+    fn wants_ime(&self) -> bool {
+        false
+    }
+
+    fn on_scroll(&mut self, _delta: f32) -> bool {
+        false
+    }
+
+    /// Logical safe-area insets (top, right, bottom, left).
+    fn set_safe_insets(&mut self, _top: f32, _right: f32, _bottom: f32, _left: f32) {}
+
+    /// Whether the window is visible/focused enough to animate.
+    fn set_visible(&mut self, _visible: bool) {}
+
+    fn tick(&mut self, _elapsed: Duration) -> bool {
+        false
+    }
+
+    fn wants_animation(&self) -> bool {
+        false
+    }
+
+    fn on_animation_tick(&mut self, _elapsed: Duration) -> bool {
+        false
+    }
+
+    fn animation_interval(&self) -> Duration {
+        Duration::from_millis(16)
+    }
+}
+
+pub fn run<A: PlatformApp>(app: A) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return Err("use run_android on Android".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    run_impl(app, false)
+}
+
+#[cfg(feature = "gpu")]
+pub fn run_gpu<A: PlatformApp>(app: A) -> Result<(), Box<dyn std::error::Error>> {
+    run_impl(app, true)
+}
+
+fn run_impl<A: PlatformApp>(app: A, prefer_gpu: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut handler = Handler::new(app, prefer_gpu);
+    event_loop.run_app(&mut handler)?;
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+pub fn run_android<A: PlatformApp>(
+    app: A,
+    android_app: AndroidApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let event_loop = EventLoop::builder().with_android_app(android_app).build()?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut handler = Handler::new(app, true);
+    event_loop.run_app(&mut handler)?;
+    Ok(())
+}
+
+enum Presenter {
+    Cpu(CpuPresenter),
+    #[cfg(feature = "gpu")]
+    Gpu(Box<GpuPresenter>),
+}
+
+struct CpuPresenter {
+    context: Context<Arc<Window>>,
+    surface: Surface<Arc<Window>, Arc<Window>>,
+}
+
+impl CpuPresenter {
+    fn new(window: Arc<Window>) -> Result<Self, Box<dyn std::error::Error>> {
+        let context = Context::new(Arc::clone(&window))?;
+        let surface = Surface::new(&context, window)?;
+        Ok(Self { context, surface })
+    }
+
+    fn present(&mut self, rgba: &[u8], size: Size) {
+        let width = size.width.max(1.0) as u32;
+        let height = size.height.max(1.0) as u32;
+        let Some(width) = NonZeroU32::new(width) else {
+            return;
+        };
+        let Some(height) = NonZeroU32::new(height) else {
+            return;
+        };
+        if let Err(error) = self.surface.resize(width, height) {
+            eprintln!("surface resize: {error}");
+            return;
+        }
+        let mut buffer = match self.surface.buffer_mut() {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                eprintln!("surface buffer: {error}");
+                return;
+            }
+        };
+        let (pixels, _) = rgba.as_chunks::<4>();
+        for (pixel, source) in buffer.iter_mut().zip(pixels) {
+            *pixel =
+                (u32::from(source[0]) << 16) | (u32::from(source[1]) << 8) | u32::from(source[2]);
+        }
+        if let Err(error) = buffer.present() {
+            eprintln!("present: {error}");
+        }
+        let _ = &self.context;
+    }
+}
+
+#[cfg(feature = "gpu")]
+struct GpuPresenter {
+    surface: GpuSurface,
+}
+
+#[cfg(feature = "gpu")]
+impl GpuPresenter {
+    fn new(window: Arc<Window>, size: Size) -> Result<Self, Box<dyn std::error::Error>> {
+        let surface = GpuSurface::new(window, size)?;
+        Ok(Self { surface })
+    }
+
+    fn present(&mut self, runtime: &UiRuntime, logical: Size, target: Size) {
+        self.surface.resize(target);
+        let scale = if logical.width > 0.0 {
+            target.width / logical.width
+        } else {
+            1.0
+        };
+        let scene = runtime.scene().scaled(scale);
+        if let Err(error) = self.surface.render(&scene, runtime.fonts(), target) {
+            eprintln!("gpu present: {error}");
+        }
+    }
+}
+
+#[cfg(feature = "accessibility")]
+struct A11yActivationImpl(std::sync::Arc<std::sync::Mutex<Option<TreeUpdate>>>);
+
+#[cfg(feature = "accessibility")]
+impl A11yActivation for A11yActivationImpl {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        self.0.lock().ok().and_then(|update| update.clone())
+    }
+}
+
+#[cfg(feature = "accessibility")]
+struct A11yDeactivationImpl;
+
+#[cfg(feature = "accessibility")]
+impl A11yDeactivation for A11yDeactivationImpl {
+    fn deactivate_accessibility(&mut self) {}
+}
+
+#[cfg(feature = "accessibility")]
+struct A11yActionSink(std::sync::Arc<std::sync::Mutex<Vec<ActionRequest>>>);
+
+#[cfg(feature = "accessibility")]
+impl ActionHandler for A11yActionSink {
+    fn do_action(&mut self, request: ActionRequest) {
+        if let Ok(mut actions) = self.0.lock() {
+            actions.push(request);
+        }
+    }
+}
+
+struct Handler<A: PlatformApp> {
+    app: A,
+    runtime: UiRuntime,
+    window: Option<Arc<Window>>,
+    presenter: Option<Presenter>,
+    prefer_gpu: bool,
+    cursor: (f32, f32),
+    pressed: bool,
+    next_tick: Instant,
+    last_tick: Instant,
+    next_frame: Instant,
+    last_frame: Instant,
+    #[cfg(feature = "accessibility")]
+    accessibility: Option<A11yAdapter>,
+    #[cfg(feature = "accessibility")]
+    a11y_actions: std::sync::Arc<std::sync::Mutex<Vec<ActionRequest>>>,
+    #[cfg(feature = "accessibility")]
+    a11y_initial: std::sync::Arc<std::sync::Mutex<Option<TreeUpdate>>>,
+    #[cfg(all(target_os = "android", feature = "game-activity"))]
+    ime_allowed: bool,
+    #[cfg(all(target_os = "android", feature = "game-activity"))]
+    ime_text: String,
+}
+
+#[cfg(feature = "accessibility")]
+fn build_accesskit_update(runtime: &UiRuntime) -> TreeUpdate {
+    let nodes = runtime.accessibility_nodes();
+    let root_id = A11yNodeId(u64::MAX);
+    let viewport = runtime.viewport();
+    let scale = runtime.scale();
+    let mut root = Node::new(A11yRole::Window);
+    root.set_bounds(accesskit::Rect {
+        x0: 0.0,
+        y0: 0.0,
+        x1: f64::from(viewport.width * scale),
+        y1: f64::from(viewport.height * scale),
+    });
+    let ids: Vec<A11yNodeId> = nodes
+        .iter()
+        .map(|node| A11yNodeId(node.id as u64))
+        .collect();
+    root.set_children(ids);
+    let mut update_nodes = vec![(root_id, root)];
+    let mut focus = root_id;
+    for node in nodes {
+        let id = A11yNodeId(node.id as u64);
+        let role = match node.role {
+            gost_core::Role::Button => A11yRole::Button,
+            gost_core::Role::Text => A11yRole::Label,
+            gost_core::Role::TextInput => A11yRole::TextInput,
+            gost_core::Role::List => A11yRole::List,
+            gost_core::Role::ListItem => A11yRole::ListItem,
+            gost_core::Role::Radio => A11yRole::RadioButton,
+            gost_core::Role::CheckBox => A11yRole::CheckBox,
+            gost_core::Role::Switch => A11yRole::Switch,
+            gost_core::Role::Dialog => A11yRole::Dialog,
+            gost_core::Role::Navigation => A11yRole::Navigation,
+            gost_core::Role::Image => A11yRole::Image,
+            gost_core::Role::Generic => A11yRole::GenericContainer,
+        };
+        let mut accessible = Node::new(role);
+        if !node.label.is_empty() {
+            accessible.set_label(node.label.clone());
+            if matches!(
+                node.role,
+                gost_core::Role::Text | gost_core::Role::TextInput
+            ) {
+                accessible.set_value(node.label.clone());
+            }
+        }
+        accessible.set_bounds(accesskit::Rect {
+            x0: f64::from(node.rect.x * scale),
+            y0: f64::from(node.rect.y * scale),
+            x1: f64::from((node.rect.x + node.rect.width) * scale),
+            y1: f64::from((node.rect.y + node.rect.height) * scale),
+        });
+        if node.clickable {
+            accessible.add_action(Action::Click);
+        }
+        if node.focusable {
+            accessible.add_action(Action::Focus);
+        }
+        if node.focused {
+            focus = id;
+        }
+        update_nodes.push((id, accessible));
+    }
+    TreeUpdate {
+        nodes: update_nodes,
+        tree: Some(TreeInfo::new(root_id)),
+        tree_id: TreeId::ROOT,
+        focus,
+    }
+}
+
+impl<A: PlatformApp> Handler<A> {
+    fn new(app: A, prefer_gpu: bool) -> Self {
+        let theme = app.theme();
+        let runtime = UiRuntime::new(Size::new(393.0, 852.0), theme);
+        Self {
+            app,
+            runtime,
+            window: None,
+            presenter: None,
+            prefer_gpu,
+            cursor: (0.0, 0.0),
+            pressed: false,
+            next_tick: Instant::now() + Duration::from_secs(1),
+            last_tick: Instant::now(),
+            next_frame: Instant::now() + Duration::from_millis(16),
+            last_frame: Instant::now(),
+            #[cfg(feature = "accessibility")]
+            accessibility: None,
+            #[cfg(feature = "accessibility")]
+            a11y_actions: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            #[cfg(feature = "accessibility")]
+            a11y_initial: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(all(target_os = "android", feature = "game-activity"))]
+            ime_allowed: false,
+            #[cfg(all(target_os = "android", feature = "game-activity"))]
+            ime_text: String::new(),
+        }
+    }
+
+    #[cfg(feature = "accessibility")]
+    fn drain_accessibility_actions(&mut self) {
+        let actions = self
+            .a11y_actions
+            .lock()
+            .map(|mut actions| std::mem::take(&mut *actions))
+            .unwrap_or_default();
+        for request in actions {
+            let id = request.target_node.0 as usize;
+            match request.action {
+                Action::Click => {
+                    let _ = self.runtime.activate_node(id);
+                }
+                Action::Focus => {
+                    let _ = self.runtime.focus_node(id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[cfg(feature = "accessibility")]
+    fn update_accessibility(&mut self) {
+        let update = build_accesskit_update(&self.runtime);
+        if let Ok(mut initial) = self.a11y_initial.lock() {
+            *initial = Some(update.clone());
+        }
+        if let Some(adapter) = self.accessibility.as_mut() {
+            adapter.update_if_active(|| update);
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn create_presenter(window: Arc<Window>, _prefer_gpu: bool) -> Presenter {
+        #[cfg(feature = "gpu")]
+        if _prefer_gpu {
+            let size = Size::new(393.0, 852.0);
+            match GpuPresenter::new(Arc::clone(&window), size) {
+                Ok(presenter) => return Presenter::Gpu(Box::new(presenter)),
+                Err(error) => eprintln!("gpu unavailable, falling back to CPU: {error}"),
+            }
+        }
+        match CpuPresenter::new(window) {
+            Ok(presenter) => Presenter::Cpu(presenter),
+            Err(error) => {
+                eprintln!("cpu presenter: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn create_presenter(window: Arc<Window>, _prefer_gpu: bool) -> Presenter {
+        #[cfg(feature = "gpu")]
+        {
+            let size = window.inner_size();
+            let size = Size::new(size.width.max(1) as f32, size.height.max(1) as f32);
+            match GpuPresenter::new(Arc::clone(&window), size) {
+                Ok(presenter) => return Presenter::Gpu(Box::new(presenter)),
+                Err(error) => eprintln!("android gpu unavailable, falling back to CPU: {error}"),
+            }
+        }
+        match CpuPresenter::new(window) {
+            Ok(presenter) => Presenter::Cpu(presenter),
+            Err(error) => {
+                eprintln!("android cpu presenter: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "android", feature = "game-activity"))]
+    fn poll_ime(&mut self, app: &AndroidApp) {
+        if !self.app.wants_ime() {
+            return;
+        }
+        let text = app.text_input_state().text;
+        if text == self.ime_text {
+            return;
+        }
+        let old = std::mem::take(&mut self.ime_text);
+        let mut changed = false;
+        if let Some(added) = text.strip_prefix(&old)
+            && !added.is_empty()
+        {
+            changed = self.app.on_text(added);
+        } else if let Some(removed) = old.strip_prefix(&text) {
+            for _ in removed.chars() {
+                changed |= self.app.on_key(Key::Backspace);
+            }
+        } else {
+            for _ in old.chars() {
+                changed |= self.app.on_key(Key::Backspace);
+            }
+            if !text.is_empty() {
+                changed |= self.app.on_text(&text);
+            }
+        }
+        self.ime_text = text;
+        if changed {
+            self.render();
+        }
+    }
+
+    #[cfg(all(target_os = "android", feature = "game-activity"))]
+    fn sync_ime(&mut self) {
+        let wants = self.app.wants_ime();
+        if wants == self.ime_allowed {
+            return;
+        }
+        self.ime_allowed = wants;
+        if let Some(window) = self.window.as_ref() {
+            window.set_ime_allowed(wants);
+        }
+    }
+
+    fn logical_point(&self) -> gost_core::Point {
+        #[cfg(not(target_os = "android"))]
+        {
+            gost_core::Point::new(self.cursor.0, self.cursor.1)
+        }
+        #[cfg(target_os = "android")]
+        {
+            let Some(window) = self.window.as_ref() else {
+                return gost_core::Point::new(self.cursor.0, self.cursor.1);
+            };
+            let size = window.inner_size();
+            let scale = window.scale_factor();
+            let logical = size.to_logical::<f32>(scale);
+            gost_core::Point::new(
+                self.cursor.0 * logical.width / size.width.max(1) as f32,
+                self.cursor.1 * logical.height / size.height.max(1) as f32,
+            )
+        }
+    }
+
+    fn render(&mut self) {
+        #[cfg(all(target_os = "android", feature = "game-activity"))]
+        self.sync_ime();
+        #[cfg(feature = "accessibility")]
+        self.drain_accessibility_actions();
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let target = Size::new(size.width as f32, size.height as f32);
+        #[cfg(target_os = "android")]
+        let logical = {
+            let scale = self
+                .window
+                .as_ref()
+                .map(|window| window.scale_factor())
+                .unwrap_or(1.0);
+            let logical = size.to_logical::<f32>(scale);
+            Size::new(logical.width.max(240.0), logical.height.max(480.0))
+        };
+        #[cfg(not(target_os = "android"))]
+        let logical = {
+            let scale = self
+                .window
+                .as_ref()
+                .map(|window| window.scale_factor() as f32)
+                .unwrap_or(1.0);
+            Size::new(target.width / scale, target.height / scale)
+        };
+        let scale = self
+            .window
+            .as_ref()
+            .map(|window| window.scale_factor() as f32)
+            .unwrap_or(1.0);
+
+        #[cfg(target_os = "android")]
+        {
+            use winit::platform::android::WindowExtAndroid;
+            let rect = window.content_rect();
+            let physical_height = target.height;
+            // content_rect can include app/cutout reserved area; the system
+            // status bar on Android is 24–36 dp, and phone-shell adds 14 dp.
+            let top = if rect.top > 0 {
+                (rect.top as f32 / scale).clamp(24.0, 36.0)
+            } else {
+                24.0
+            };
+            let bottom = if rect.bottom > 0 {
+                ((physical_height - rect.bottom as f32) / scale).max(0.0)
+            } else {
+                0.0
+            };
+            let left = (rect.left as f32 / scale).max(0.0);
+            let right = ((target.width - rect.right as f32) / scale).max(0.0);
+            self.app.set_safe_insets(top.max(0.0), right, bottom, left);
+        }
+        let theme = self.app.theme();
+        self.runtime.set_scale(scale);
+        self.runtime.set_viewport(logical);
+        self.runtime.set_theme(theme.clone());
+        let element = self.app.view(&theme, logical);
+        if let Err(error) = self.runtime.prepare(element) {
+            eprintln!("view: {error}");
+            return;
+        }
+
+        let Some(presenter) = self.presenter.as_mut() else {
+            return;
+        };
+        match presenter {
+            Presenter::Cpu(cpu) => {
+                if let Err(error) = self.runtime.paint_cpu() {
+                    eprintln!("cpu paint: {error}");
+                    return;
+                }
+                cpu.present(self.runtime.rgba(), target);
+            }
+            #[cfg(feature = "gpu")]
+            Presenter::Gpu(gpu) => gpu.present(&self.runtime, logical, target),
+        }
+        #[cfg(feature = "accessibility")]
+        self.update_accessibility();
+    }
+}
+
+impl<A: PlatformApp> ApplicationHandler for Handler<A> {
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        // Android destroys the native window/surface when the activity is paused.
+        // Drop the presenter before the window so wgpu never touches a dead surface.
+        #[cfg(target_os = "android")]
+        {
+            self.presenter = None;
+            self.window = None;
+            self.pressed = false;
+        }
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        {
+            // A new Activity/surface may have been created while we were paused.
+            self.presenter = None;
+            self.window = None;
+            #[cfg(feature = "accessibility")]
+            {
+                self.accessibility = None;
+            }
+        }
+        if self.window.is_some() {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        let (initial_width, initial_height, resizable) = (393.0, 852.0, false);
+        #[cfg(not(target_os = "android"))]
+        let (initial_width, initial_height, resizable) = (1280.0, 900.0, true);
+        let attributes = Window::default_attributes()
+            .with_title("GOST UI")
+            .with_inner_size(LogicalSize::new(initial_width, initial_height))
+            .with_min_inner_size(LogicalSize::new(393.0, 600.0))
+            .with_resizable(resizable)
+            .with_transparent(false);
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(error) => {
+                eprintln!("window: {error}");
+                event_loop.exit();
+                return;
+            }
+        };
+        #[cfg(all(
+            feature = "accessibility",
+            any(not(target_os = "android"), feature = "game-activity")
+        ))]
+        {
+            let actions = std::sync::Arc::clone(&self.a11y_actions);
+            self.accessibility = Some(A11yAdapter::with_direct_handlers(
+                event_loop,
+                &window,
+                A11yActivationImpl(std::sync::Arc::clone(&self.a11y_initial)),
+                A11yActionSink(actions),
+                A11yDeactivationImpl,
+            ));
+        }
+        window.set_visible(true);
+        #[cfg(not(target_os = "android"))]
+        window.set_ime_allowed(true);
+        let presenter = Handler::<A>::create_presenter(Arc::clone(&window), self.prefer_gpu);
+        self.presenter = Some(presenter);
+        self.window = Some(window);
+        self.next_tick = Instant::now() + Duration::from_secs(1);
+        self.last_tick = Instant::now();
+        self.render();
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        #[cfg(feature = "accessibility")]
+        if let (Some(adapter), Some(window)) = (self.accessibility.as_mut(), self.window.as_ref()) {
+            adapter.process_event(window, &event);
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Destroyed => {
+                self.presenter = None;
+                self.window = None;
+                #[cfg(feature = "accessibility")]
+                {
+                    self.accessibility = None;
+                }
+                self.pressed = false;
+            }
+            WindowEvent::Occluded(true) | WindowEvent::Focused(false) => {
+                self.app.set_visible(false);
+            }
+            WindowEvent::Occluded(false) | WindowEvent::Focused(true) => {
+                self.app.set_visible(true);
+                self.render();
+            }
+            WindowEvent::RedrawRequested => self.render(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.render(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x as f32, position.y as f32);
+                if self.pressed && self.runtime.pointer_move(self.logical_point()) {
+                    self.render();
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                self.cursor = (touch.location.x as f32, touch.location.y as f32);
+                match touch.phase {
+                    TouchPhase::Started => {
+                        self.pressed = true;
+                        self.cursor = (touch.location.x as f32, touch.location.y as f32);
+                    }
+                    TouchPhase::Moved => {
+                        if self.pressed {
+                            let _ = self.runtime.pointer_move(self.logical_point());
+                            self.render();
+                        }
+                    }
+                    TouchPhase::Ended => {
+                        if self.pressed {
+                            self.pressed = false;
+                            if self.runtime.click(self.logical_point()) {
+                                self.render();
+                            }
+                        }
+                    }
+                    TouchPhase::Cancelled => {
+                        self.pressed = false;
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let delta = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
+                };
+                if self.app.on_scroll(delta) {
+                    self.render();
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => match state {
+                ElementState::Pressed => self.pressed = true,
+                ElementState::Released => {
+                    if self.pressed {
+                        self.pressed = false;
+                        let point = self.logical_point();
+                        if self.runtime.click(point) {
+                            self.render();
+                        }
+                    }
+                }
+            },
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                if self.app.on_text(&text) {
+                    self.render();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let key = match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape) => Some(Key::Escape),
+                    PhysicalKey::Code(KeyCode::Tab) => Some(Key::Tab),
+                    PhysicalKey::Code(KeyCode::Enter) => Some(Key::Enter),
+                    PhysicalKey::Code(KeyCode::Backspace) => Some(Key::Backspace),
+                    PhysicalKey::Code(KeyCode::ArrowUp) => Some(Key::ArrowUp),
+                    PhysicalKey::Code(KeyCode::ArrowDown) => Some(Key::ArrowDown),
+                    PhysicalKey::Code(KeyCode::ArrowLeft) => Some(Key::ArrowLeft),
+                    PhysicalKey::Code(KeyCode::ArrowRight) => Some(Key::ArrowRight),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    let app_handled = self.app.on_key(key);
+                    if app_handled {
+                        self.render();
+                    } else {
+                        let focus_handled = match key {
+                            Key::Tab => self.runtime.focus_next(true),
+                            Key::Enter => self.runtime.activate_focus(),
+                            _ => false,
+                        };
+                        if focus_handled {
+                            self.render();
+                        }
+                    }
+                } else if let Some(text) = event.text.as_ref()
+                    && !text.is_empty()
+                    && self.app.on_text(text)
+                {
+                    self.render();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(all(target_os = "android", feature = "game-activity"))]
+        self.poll_ime(event_loop.android_app());
+        let now = Instant::now();
+        let mut deadline = self.next_tick;
+        if self.app.wants_animation() {
+            if now >= self.next_frame {
+                let elapsed = now.saturating_duration_since(self.last_frame);
+                self.last_frame = now;
+                self.next_frame = now + self.app.animation_interval();
+                if self.app.on_animation_tick(elapsed) {
+                    self.render();
+                }
+            }
+            if self.app.wants_animation() {
+                deadline = deadline.min(self.next_frame);
+            }
+        }
+        if now >= self.next_tick {
+            let elapsed = now.saturating_duration_since(self.last_tick);
+            self.last_tick = now;
+            self.next_tick = now + Duration::from_secs(1);
+            if self.app.tick(elapsed) {
+                self.render();
+            }
+            deadline = deadline.min(self.next_tick);
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+    }
+}
+
+#[cfg(all(test, not(target_os = "android"), feature = "accessibility"))]
+mod accesskit_tests {
+    use super::*;
+    use gost_core::Element;
+
+    #[test]
+    fn accesskit_tree_contains_focusable_button() {
+        let mut runtime = UiRuntime::new(Size::new(200.0, 100.0), Theme::dark());
+        let view = Element::new("root").width(200.0).height(100.0).child(
+            Element::new("button")
+                .width(80.0)
+                .height(30.0)
+                .label("Open")
+                .focusable(true)
+                .role(gost_core::Role::Button),
+        );
+        runtime.set_view(view).unwrap();
+        runtime.focus_next(true);
+        let update = build_accesskit_update(&runtime);
+        assert_eq!(update.nodes.len(), 2);
+        assert_ne!(update.focus, A11yNodeId(u64::MAX));
+    }
+}

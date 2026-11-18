@@ -1,0 +1,19 @@
+[package]
+name = "gost-render-gpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+gles = ["wgpu/gles"]
+
+[dependencies]
+tiny-skia.workspace = true
+gost-core.workspace = true
+gost-render.workspace = true
+gost-text.workspace = true
+bytemuck.workspace = true
+wgpu.workspace = true
+pollster = "0.4"
+png.workspace = true

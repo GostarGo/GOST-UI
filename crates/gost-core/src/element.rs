@@ -1,0 +1,466 @@
+//! Declarative widget description. The runtime rebuilds a retained node tree
+//! from this description whenever state changes.
+
+use std::rc::Rc;
+
+use crate::color::Color;
+use crate::geometry::{Corners, Dimension, EdgeInsets, Point, Rect};
+use crate::paint::{Border, Paint, Shadow};
+use crate::path::IconData;
+use crate::style::{Align, FlexDirection, Justify, Position, Style, TextAlign, TextStyle, Weight};
+
+pub type ClickHandler = Rc<dyn Fn()>;
+pub type InputHandler = Rc<dyn Fn(&str)>;
+pub type ClickAtHandler = Rc<dyn Fn(Point, Rect)>;
+pub type PointerMoveHandler = Rc<dyn Fn(Point, Rect)>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    #[default]
+    Generic,
+    Button,
+    Text,
+    List,
+    ListItem,
+    Radio,
+    CheckBox,
+    Switch,
+    TextInput,
+    Dialog,
+    Navigation,
+    Image,
+}
+
+#[derive(Clone, Debug)]
+pub struct TextContent {
+    pub text: String,
+    pub style: TextStyle,
+}
+
+#[derive(Clone)]
+pub struct Element {
+    pub tag: &'static str,
+    pub classes: Vec<String>,
+    pub key: Option<u64>,
+    pub style: Style,
+    pub text: Option<TextContent>,
+    pub icon: Option<IconData>,
+    pub aria_label: Option<String>,
+    pub children: Vec<Element>,
+    pub on_click: Option<ClickHandler>,
+    pub on_click_at: Option<ClickAtHandler>,
+    pub on_pointer_move: Option<PointerMoveHandler>,
+    pub on_input: Option<InputHandler>,
+    pub focusable: bool,
+    pub disabled: bool,
+    pub selected: bool,
+    pub role: Role,
+}
+
+impl std::fmt::Debug for Element {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Element")
+            .field("tag", &self.tag)
+            .field("classes", &self.classes)
+            .field("key", &self.key)
+            .field("text", &self.text.as_ref().map(|t| &t.text))
+            .field("icon", &self.icon.is_some())
+            .field("children", &self.children.len())
+            .field("disabled", &self.disabled)
+            .field("selected", &self.selected)
+            .field("role", &self.role)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Element {
+    pub fn new(tag: &'static str) -> Self {
+        Self {
+            tag,
+            classes: Vec::new(),
+            key: None,
+            style: Style::default(),
+            text: None,
+            icon: None,
+            aria_label: None,
+            children: Vec::new(),
+            on_click: None,
+            on_click_at: None,
+            on_pointer_move: None,
+            on_input: None,
+            focusable: false,
+            disabled: false,
+            selected: false,
+            role: Role::Generic,
+        }
+    }
+
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::new("text").label(text)
+    }
+
+    pub fn icon(mut self, icon: IconData) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn label(mut self, text: impl Into<String>) -> Self {
+        let mut style = self.style.font.clone();
+        if self.style.color.is_some() {
+            style.color = self.style.color;
+        }
+        self.text = Some(TextContent {
+            text: text.into(),
+            style,
+        });
+        self.role = Role::Text;
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    pub fn key(mut self, key: impl Into<u64>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn class(mut self, class: impl Into<String>) -> Self {
+        self.classes.push(class.into());
+        self
+    }
+
+    pub fn classes(mut self, classes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.classes.extend(classes.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn has_class(&self, class: &str) -> bool {
+        self.classes.iter().any(|value| value == class)
+    }
+
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn child(mut self, child: impl Into<Element>) -> Self {
+        self.children.push(child.into());
+        self
+    }
+
+    pub fn children<I, C>(mut self, children: I) -> Self
+    where
+        I: IntoIterator<Item = C>,
+        C: Into<Element>,
+    {
+        self.children.extend(children.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn() + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self.focusable = true;
+        self
+    }
+
+    pub fn on_click_at(mut self, handler: impl Fn(Point, Rect) + 'static) -> Self {
+        self.on_click_at = Some(Rc::new(handler));
+        self.focusable = true;
+        self
+    }
+
+    pub fn on_pointer_move(mut self, handler: impl Fn(Point, Rect) + 'static) -> Self {
+        self.on_pointer_move = Some(Rc::new(handler));
+        self.focusable = true;
+        self
+    }
+
+    pub fn on_input(mut self, handler: impl Fn(&str) + 'static) -> Self {
+        self.on_input = Some(Rc::new(handler));
+        self.focusable = true;
+        self
+    }
+
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn tag(mut self, tag: &'static str) -> Self {
+        self.tag = tag;
+        self
+    }
+
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.style.gap = gap;
+        self
+    }
+
+    pub fn padding(mut self, padding: impl Into<EdgeInsets>) -> Self {
+        self.style.padding = padding.into();
+        self
+    }
+
+    pub fn padding_xy(mut self, x: f32, y: f32) -> Self {
+        self.style.padding = EdgeInsets::xy(x, y);
+        self
+    }
+
+    pub fn margin(mut self, margin: impl Into<EdgeInsets>) -> Self {
+        self.style.margin = margin.into();
+        self
+    }
+
+    pub fn padding_top(mut self, value: f32) -> Self {
+        self.style.padding.top = value;
+        self
+    }
+
+    pub fn padding_bottom(mut self, value: f32) -> Self {
+        self.style.padding.bottom = value;
+        self
+    }
+
+    pub fn padding_left(mut self, value: f32) -> Self {
+        self.style.padding.left = value;
+        self
+    }
+
+    pub fn padding_right(mut self, value: f32) -> Self {
+        self.style.padding.right = value;
+        self
+    }
+
+    pub fn width(mut self, width: impl Into<Dimension>) -> Self {
+        self.style.width = width.into();
+        self
+    }
+
+    pub fn width_full(mut self) -> Self {
+        self.style.width = Dimension::Percent(100.0);
+        self
+    }
+
+    pub fn height(mut self, height: impl Into<Dimension>) -> Self {
+        self.style.height = height.into();
+        self
+    }
+
+    pub fn size(mut self, width: impl Into<Dimension>, height: impl Into<Dimension>) -> Self {
+        self.style.width = width.into();
+        self.style.height = height.into();
+        self
+    }
+
+    pub fn grow(mut self, grow: f32) -> Self {
+        self.style.flex_grow = grow;
+        self
+    }
+
+    pub fn min_width(mut self, width: impl Into<Dimension>) -> Self {
+        self.style.min_width = width.into();
+        self
+    }
+
+    pub fn min_height(mut self, height: impl Into<Dimension>) -> Self {
+        self.style.min_height = height.into();
+        self
+    }
+
+    pub fn max_width(mut self, width: impl Into<Dimension>) -> Self {
+        self.style.max_width = width.into();
+        self
+    }
+
+    pub fn max_height(mut self, height: impl Into<Dimension>) -> Self {
+        self.style.max_height = height.into();
+        self
+    }
+
+    pub fn align(mut self, align: Align) -> Self {
+        self.style.align_items = align;
+        self
+    }
+
+    pub fn justify(mut self, justify: Justify) -> Self {
+        self.style.justify_content = justify;
+        self
+    }
+
+    pub fn row(mut self) -> Self {
+        self.style.direction = FlexDirection::Row;
+        self
+    }
+
+    pub fn column(mut self) -> Self {
+        self.style.direction = FlexDirection::Column;
+        self
+    }
+
+    pub fn background(mut self, paint: impl Into<Paint>) -> Self {
+        self.style.background = Some(paint.into());
+        self
+    }
+
+    pub fn color(mut self, color: Color) -> Self {
+        self.style.color = Some(color);
+        if let Some(text) = &mut self.text {
+            text.style.color = Some(color);
+        }
+        self
+    }
+
+    pub fn radius(mut self, radius: impl Into<Corners>) -> Self {
+        self.style.radius = radius.into();
+        self
+    }
+
+    pub fn border(mut self, border: Border) -> Self {
+        self.style.border = Some(border);
+        self
+    }
+
+    pub fn shadow(mut self, shadow: Shadow) -> Self {
+        self.style.shadows.push(shadow);
+        self
+    }
+
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.style.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    pub fn clip(mut self) -> Self {
+        self.style.clip = true;
+        self
+    }
+
+    pub fn absolute(mut self) -> Self {
+        self.style.position = Position::Absolute;
+        self
+    }
+
+    pub fn left(mut self, value: f32) -> Self {
+        self.style.inset.left = crate::geometry::LengthPercentageAuto::Px(value);
+        self
+    }
+
+    pub fn top(mut self, value: f32) -> Self {
+        self.style.inset.top = crate::geometry::LengthPercentageAuto::Px(value);
+        self
+    }
+
+    pub fn right(mut self, value: f32) -> Self {
+        self.style.inset.right = crate::geometry::LengthPercentageAuto::Px(value);
+        self
+    }
+
+    pub fn bottom(mut self, value: f32) -> Self {
+        self.style.inset.bottom = crate::geometry::LengthPercentageAuto::Px(value);
+        self
+    }
+
+    pub fn left_pct(mut self, value: f32) -> Self {
+        self.style.inset.left = crate::geometry::LengthPercentageAuto::Percent(value);
+        self
+    }
+
+    pub fn top_pct(mut self, value: f32) -> Self {
+        self.style.inset.top = crate::geometry::LengthPercentageAuto::Percent(value);
+        self
+    }
+
+    pub fn font(mut self, font: TextStyle) -> Self {
+        self.style.font = font.clone();
+        if let Some(text) = &mut self.text {
+            text.style = font;
+        }
+        self
+    }
+
+    pub fn size_text(mut self, size: f32) -> Self {
+        self.style.font.size = size;
+        if let Some(text) = &mut self.text {
+            text.style.size = size;
+        }
+        self
+    }
+
+    pub fn weight(mut self, weight: Weight) -> Self {
+        self.style.font.weight = weight;
+        if let Some(text) = &mut self.text {
+            text.style.weight = weight;
+        }
+        self
+    }
+
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.style.font.align = align;
+        if let Some(text) = &mut self.text {
+            text.style.align = align;
+        }
+        self
+    }
+
+    pub fn nowrap(mut self) -> Self {
+        self.style.font.nowrap = true;
+        if let Some(text) = &mut self.text {
+            text.style.nowrap = true;
+        }
+        self
+    }
+
+    pub fn max_lines(mut self, lines: usize) -> Self {
+        self.style.font.max_lines = Some(lines);
+        if let Some(text) = &mut self.text {
+            text.style.max_lines = Some(lines);
+        }
+        self
+    }
+
+    pub fn ellipsis(mut self) -> Self {
+        self.style.font.ellipsis = true;
+        if let Some(text) = &mut self.text {
+            text.style.ellipsis = true;
+        }
+        self
+    }
+
+    pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.style.font.letter_spacing = spacing;
+        if let Some(text) = &mut self.text {
+            text.style.letter_spacing = spacing;
+        }
+        self
+    }
+}
+
+impl From<&str> for Element {
+    fn from(text: &str) -> Self {
+        Self::text(text)
+    }
+}
+
+impl From<String> for Element {
+    fn from(text: String) -> Self {
+        Self::text(text)
+    }
+}

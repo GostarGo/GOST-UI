@@ -1,0 +1,103 @@
+# Как агенту собирать интерфейс в GOST UI 2.0
+
+Цель: экран собирается **без CSS** и без «угадывания». Агент использует
+каталог виджетов, типизированные пропсы и snapshot-проверку.
+
+## 1. Правила
+
+1. Никаких CSS-файлов, классов, селекторов — их нет в 2.0.
+2. Не писать layout вручную: только Row/Column/Stack/Grid/ScrollView.
+3. Стиль — пропсы; цвета — токены темы (`ColorToken`), не hex.
+4. Каждый интерактивный элемент: `on_click`/`on_change`, роль, фокус.
+5. После сборки — `snapshot` (PNG + layout JSON), затем правки.
+6. Не добавлять новый виджет, если есть готовый в каталоге.
+
+## 2. Рабочий цикл
+
+```text
+1. Прочитать задачу и макет.
+2. Выбрать страницу из examples/ и структуру:
+   Page → AppBar → контент (Column) → nav/overlays.
+3. Собрать дерево виджетов, тексты — заглушки.
+4. cargo run --example <page> --snapshot
+5. Посмотреть PNG + JSON rect'ов; поправить gap/padding/размеры.
+6. Добавить интерактивность (State + on_click).
+7. cargo test (layout/snapshot).
+```
+
+## 3. Каркас экрана
+
+```rust
+fn page(state: &State<AppState>) -> impl Widget {
+    Page::new()
+        .with_nav(true)
+        .child(AppBar::new("GOST Demo")
+            .status("ВКЛЮЧЕНО", Tone::Success))
+        .child(
+            Column::new()
+                .gap(12.0)
+                .padding(EdgeInsets::all(16.0))
+                .child(Text::new("Группы").size(26.0).weight(Weight::Bold))
+                .child(SearchField::new("Поиск групп"))
+                .child(List::new(state.groups())
+                    .key(|group| group.id)
+                    .row(|group| ListRow::new(group.title.clone())
+                        .subtitle(group.subtitle.clone())
+                        .selected(group.selected)))
+        )
+}
+```
+
+## 4. Частые паттерны
+
+### Список
+`List::new(items).key(...).row(...)`; для 1000+ строк — виртуализация включена
+по умолчанию (P3); не создавать `Column` из 1000 `ListRow`.
+
+### Форма
+```rust
+Column::new().gap(12.0)
+    .child(TextField::new("Имя").value(state.name.get()).on_change(state.set_name))
+    .child(Toggle::new("Согласен").checked(state.agree.get()))
+    .child(Button::primary("Сохранить").disabled(!state.valid()))
+```
+
+### Модалка
+```rust
+Dialog::new("Импорт").open(state.import_open.get())
+    .child(SearchField::new("Ссылка"))
+    .action(Button::ghost("Отмена").on_click(state.close_import))
+```
+
+### Навигация
+`BottomNav::new(items).active(state.page.get()).on_select(state.set_page)`.
+
+## 5. Что делать, если виджета нет
+
+1. Проверить [WIDGETS](WIDGETS.md) и `examples/`.
+2. Собрать из базовых: `Column`/`Row`/`Card`/`Text`/`Button`.
+3. Только если повторяется 2+ раза — предложить новый виджет с:
+   - пропсами, состоянием, ролью;
+   - тестом и snapshot;
+   - записью в каталоге.
+
+## 6. Проверки перед сдачей
+
+- [ ] нет CSS/классов;
+- [ ] нет absolute-позиций, кроме overlay/sheet/dialog;
+- [ ] все тексты из задачи, без «TODO»;
+- [ ] фокус с клавиатуры проходит по форме;
+- [ ] snapshot на 360×640, 412×892, 480×960;
+- [ ] `cargo test` зелёный;
+- [ ] idle: нет кадров после 1 с.
+
+## 7. Ошибки, которые агент допускал в 0.5
+
+| Ошибка | Как избежать в 2.0 |
+|---|---|
+| CSS-селектор не сработал | CSS нет; пропущенный пропс — ошибка компиляции |
+| `space-y` не поддержан | только `Column::gap` |
+| `dark:` вариант | `Theme::dark()` |
+| размеры наугад | snapshot + JSON rect'ов |
+| absolute вместо layout | Row/Column/Grid, absolute только overlay |
+| забыл hover/focus | контролы рисуют состояния сами |

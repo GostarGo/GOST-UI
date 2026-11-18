@@ -1,0 +1,144 @@
+//! wgpu surface presenter for winit/other window handles.
+
+use std::sync::Arc;
+
+use gost_core::Size;
+use gost_render::Scene;
+use gost_text::FontRegistry;
+use wgpu::{
+    CompositeAlphaMode, CurrentSurfaceTexture, DeviceDescriptor, ExperimentalFeatures, Features,
+    Instance, InstanceDescriptor, Limits, MemoryHints, PowerPreference, PresentMode,
+    RequestAdapterOptions, Surface, SurfaceColorSpace, SurfaceConfiguration, TextureFormat,
+    TextureUsages, Trace,
+};
+
+use crate::{GpuContext, GpuError, GpuRenderer};
+
+pub struct GpuSurface {
+    _instance: Instance,
+    surface: Surface<'static>,
+    context: GpuContext,
+    renderer: GpuRenderer,
+    config: SurfaceConfiguration,
+    size: Size,
+}
+
+impl GpuSurface {
+    pub fn new<W>(window: Arc<W>, size: Size) -> Result<Self, GpuError>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
+    {
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+        let surface = instance
+            .create_surface(window)
+            .map_err(|error| GpuError::Init(error.to_string()))?;
+        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+            power_preference: PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+            apply_limit_buckets: false,
+        }))
+        .map_err(|error| GpuError::Init(error.to_string()))?;
+        let info = adapter.get_info();
+        let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+            label: Some("gost-render-gpu"),
+            required_features: Features::empty(),
+            required_limits: Limits::default(),
+            experimental_features: ExperimentalFeatures::disabled(),
+            memory_hints: MemoryHints::default(),
+            trace: Trace::Off,
+        }))
+        .map_err(|error| GpuError::Init(error.to_string()))?;
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(TextureFormat::is_srgb)
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| GpuError::Init("surface has no formats".into()))?;
+        let width = size.width.max(1.0) as u32;
+        let height = size.height.max(1.0) as u32;
+        let config = SurfaceConfiguration {
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space: SurfaceColorSpace::Auto,
+            width,
+            height,
+            present_mode: PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(CompositeAlphaMode::Auto),
+            view_formats: vec![],
+        };
+        surface.configure(&device, &config);
+        let context = GpuContext {
+            device,
+            queue,
+            adapter_name: info.name,
+            backend: info.backend,
+        };
+        let renderer = GpuRenderer::new(&context, format);
+        Ok(Self {
+            _instance: instance,
+            surface,
+            context,
+            renderer,
+            config,
+            size,
+        })
+    }
+
+    pub fn resize(&mut self, size: Size) {
+        let width = size.width.max(1.0) as u32;
+        let height = size.height.max(1.0) as u32;
+        if self.config.width == width && self.config.height == height {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.context.device, &self.config);
+        self.size = size;
+    }
+
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        fonts: &FontRegistry,
+        logical: Size,
+    ) -> Result<(), GpuError> {
+        let surface_texture = match self.surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(texture)
+            | CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.context.device, &self.config);
+                return Ok(());
+            }
+            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(()),
+            CurrentSurfaceTexture::Validation => {
+                return Err(GpuError::Init("surface validation error".into()));
+            }
+        };
+        let view = surface_texture
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder =
+            self.context
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("gost-gpu-surface"),
+                });
+        self.renderer
+            .render(&self.context, &mut encoder, &view, logical, scene, fonts);
+        self.context.queue.submit(Some(encoder.finish()));
+        self.context.queue.present(surface_texture);
+        Ok(())
+    }
+
+    pub fn adapter_name(&self) -> &str {
+        &self.context.adapter_name
+    }
+}

@@ -1,0 +1,79 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/gost-core",
+    "crates/gost-css",
+    "crates/gost-html",
+    "crates/gost-text",
+    "crates/gost-render",
+    "crates/gost-render-gpu",
+    "crates/gost-render-cpu",
+    "crates/gost-widgets",
+    "crates/gost-runtime",
+    "crates/gost-platform",
+    "crates/gost-ui",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+gost-core = { path = "crates/gost-core" }
+gost-css = { path = "crates/gost-css" }
+gost-text = { path = "crates/gost-text" }
+gost-render = { path = "crates/gost-render" }
+gost-render-gpu = { path = "crates/gost-render-gpu" }
+gost-render-cpu = { path = "crates/gost-render-cpu" }
+gost-widgets = { path = "crates/gost-widgets" }
+gost-runtime = { path = "crates/gost-runtime" }
+gost-ui = { path = "crates/gost-ui" }
+gost-platform = { path = "crates/gost-platform" }
+
+taffy = "0.15.1"
+tiny-skia = "0.12.0"
+png = "0.18.1"
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl", "vulkan"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["wayland", "wayland-dlopen"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+
+[profile.release.package.wgpu]
+opt-level = "z"
+
+[profile.release.package.wgpu-core]
+opt-level = "z"
+
+[profile.release.package.wgpu-hal]
+opt-level = "z"
+
+[profile.release.package.naga]
+opt-level = "z"
+
+[profile.release.package.gost-render-gpu]
+opt-level = "z"
+
+[profile.release.package.wgpu-types]
+opt-level = "z"
+
+[profile.release.package.naga-types]
+opt-level = "z"
+
+
+[profile.release.package.gost-widgets]
+opt-level = "s"
+
+[profile.release.package.gost-platform]
+opt-level = "z"
+
+

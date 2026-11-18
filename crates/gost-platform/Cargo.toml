@@ -1,0 +1,29 @@
+[package]
+name = "gost-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gost-core.workspace = true
+gost-runtime.workspace = true
+winit.workspace = true
+gost-render-gpu = { workspace = true, optional = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+softbuffer.workspace = true
+accesskit = { version = "0.25", optional = true }
+accesskit_winit = { version = "0.34", optional = true }
+
+[features]
+gpu = ["dep:gost-render-gpu"]
+gles = ["gost-render-gpu/gles"]
+accessibility = ["dep:accesskit", "dep:accesskit_winit"]
+native-activity = ["winit/android-native-activity"]
+game-activity = ["winit/android-game-activity"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+softbuffer.workspace = true
+accesskit = { version = "0.25", optional = true }
+accesskit_winit = { version = "0.34", optional = true, default-features = false, features = ["accesskit_android", "rwh_06"] }
