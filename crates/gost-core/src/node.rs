@@ -32,6 +32,11 @@ impl NodeFlags {
     pub const PAINT: Self = Self(1 << 2);
     /// The semantics snapshot changed (role/label/state), used by A11y bridges.
     pub const A11Y: Self = Self(1 << 3);
+    /// The node's child *list* changed shape (insert/remove/reorder), so the
+    /// layout engine must re-attach children instead of re-solving styles.
+    /// Tracked apart from LAYOUT because re-attaching is a different, and far
+    /// more expensive, operation than a style update.
+    pub const TOPOLOGY: Self = Self(1 << 4);
 
     #[must_use]
     pub const fn bits(self) -> u8 {
@@ -41,6 +46,12 @@ impl NodeFlags {
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    /// Whether any of `other`'s bits are set.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
     }
 
     #[must_use]
@@ -455,6 +466,9 @@ impl UiTree {
             self.free_subtree(*child, report);
         }
 
+        if next != old {
+            self.nodes[parent.0].flags.insert(NodeFlags::TOPOLOGY);
+        }
         self.nodes[parent.0].children = next;
     }
 
@@ -662,25 +676,6 @@ mod tests {
                 node.tag
             );
         }
-    }
-
-    /// A2 target: `PAINT` is set by `sync` and consumed by nothing today,
-    /// because the scene builder still walks the whole tree. When per-node
-    /// primitive ranges land, this must pass and the full `build_scene` call
-    /// in `UiRuntime::prepare` disappears with it.
-    #[test]
-    #[ignore = "A2 (per-node scene ranges): nothing consumes NodeFlags::PAINT yet"]
-    fn unchanged_sync_leaves_no_dirty_flags() {
-        let mut tree = tree(vec![leaf("a", "1"), leaf("b", "2")]);
-        tree.sync(Element::new("root").children(vec![leaf("a", "1"), leaf("b", "2")]));
-        for node in tree.iter_mut() {
-            node.flags.remove(NodeFlags::LAYOUT);
-        }
-        tree.sync(Element::new("root").children(vec![leaf("a", "1"), leaf("b", "2")]));
-        assert!(
-            tree.iter().all(|node| node.flags.is_empty()),
-            "PAINT was set but never consumed"
-        );
     }
 
     #[test]

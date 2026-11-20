@@ -73,25 +73,52 @@ fn unchanged_frame_paints_nothing() {
 }
 
 #[test]
-fn a_keystroke_updates_in_place_but_still_rebuilds_layout() {
-    // A1 is done, A2 is not: the tree is reconciled without allocating, while
-    // the layout engine still throws its Taffy tree away every frame. This
-    // pins the remaining half of the debt.
+fn a_keystroke_keeps_the_layout_tree_and_allocates_nothing() {
+    // A1 + A2b: the frame must not construct nodes, must not grow the arena,
+    // must not throw the Taffy tree away, and must not re-attach child lists.
     let stats = runtime_after(&[1, 2]).stats();
-    assert_eq!(stats.built_nodes, 0, "A1: no node may be constructed");
-    assert_eq!(stats.new_nodes, 0, "A1: the arena must not grow");
+    assert_eq!(stats.built_nodes, 0, "no node may be constructed");
+    assert_eq!(stats.new_nodes, 0, "the arena must not grow");
+    assert_eq!(stats.dropped_nodes, 0, "the arena must not shrink");
     assert!(
         stats.rebuilt_nodes <= 3,
-        "A2b: only the touched nodes may be written, got {}",
+        "only the touched nodes may be rewritten, got {}",
         stats.rebuilt_nodes
     );
     assert_eq!(
-        stats.taffy_rebuilds, 1,
-        "A2 still owes the incremental layout"
+        stats.taffy_rebuilds, 0,
+        "the Taffy tree must survive the frame"
     );
+    assert_eq!(
+        stats.taffy_nodes_created, 0,
+        "a keystroke may not create layout nodes"
+    );
+    assert_eq!(
+        stats.taffy_children_reattached, 0,
+        "no child list changed shape, so nothing may be re-attached"
+    );
+}
+
+/// A2b: the layout cache must actually be used. An unchanged frame may not
+/// measure a single text leaf, and a one-field change may not measure the
+/// whole screen. Both numbers were 519 before the cache started being
+/// respected — `set_node_context` was tied to PAINT, and nothing cleared
+/// PAINT, so every text leaf was re-dirtied each frame.
+#[test]
+fn keystroke_remeasures_only_the_changed_field() {
+    // Identical frame: zero measurements.
+    let unchanged = runtime_after(&[1, 1]).stats();
+    assert_eq!(
+        unchanged.measured_leaves, 0,
+        "an unchanged frame re-measured {} text leaves; the cache is not used",
+        unchanged.measured_leaves
+    );
+
+    // One field changed: a handful of leaves, not the screen.
+    let stats = runtime_after(&[1, 2]).stats();
     assert!(
-        stats.measured_leaves > 100,
-        "A2 still re-measures every text leaf: {}",
+        stats.measured_leaves <= 16,
+        "{} text leaves were measured for a single field change; target is <= 16",
         stats.measured_leaves
     );
 }
@@ -138,28 +165,24 @@ fn keystroke_rebuilds_a_handful_of_nodes() {
 /// `tests/reconciliation.rs` (keys are required there, so a positional
 /// comparison would pass for the wrong reason here).
 ///
-/// A2: layout must not re-derive an untouched screen.
+/// A2 (part 1): the damage rect must be honored by the renderer.
+/// Every stage must consume the work it claims. Leftover flags mean either a
+/// wasted pass next frame or a pass that never happened.
 #[test]
-#[ignore = "A2 (incremental layout): enabled when the Taffy tree persists"]
-fn keystroke_remeasures_only_the_changed_field() {
-    let stats = runtime_after(&[1, 2]).stats();
-    assert_eq!(
-        stats.taffy_rebuilds, 0,
-        "the Taffy tree must survive the frame"
-    );
+fn a_frame_consumes_its_dirty_flags() {
+    let runtime = runtime_after(&[1, 2]);
+    let mut leftovers = Vec::new();
+    for node in runtime.tree().iter() {
+        if !node.flags.is_empty() {
+            leftovers.push((node.tag, node.flags.bits()));
+        }
+    }
     assert!(
-        stats.measured_leaves <= 8,
-        "{} text leaves were measured; target is <= 8",
-        stats.measured_leaves
-    );
-    assert!(
-        stats.layout_nodes_written <= 12,
-        "layout wrote {} rects; target is <= 12",
-        stats.layout_nodes_written
+        leftovers.is_empty(),
+        "after prepare + paint_cpu these nodes were still marked dirty: {leftovers:?}",
     );
 }
 
-/// A2 (part 1): the damage rect must be honored by the renderer.
 #[test]
 fn masked_frame_skips_untouched_primitives() {
     let stats = runtime_after(&[1, 2]).stats();

@@ -32,9 +32,13 @@ pub struct FrameStats {
     pub new_nodes: usize,
     /// Nodes released from the arena this frame.
     pub dropped_nodes: usize,
-    /// Whether the Taffy tree was thrown away and rebuilt from scratch
-    /// (today: every frame — A2 must make this 0 for local updates).
+    /// Whether the Taffy tree was thrown away and rebuilt from scratch.
+    /// Must be 0 for an ordinary frame; 1 means every cached layout was lost.
     pub taffy_rebuilds: usize,
+    /// Taffy nodes created this frame. Should track new UI nodes only.
+    pub taffy_nodes_created: usize,
+    /// Parent nodes whose child list had to be re-attached.
+    pub taffy_children_reattached: usize,
     /// Text leaves the measure callback ran for.
     pub measured_leaves: usize,
     /// Nodes whose rect was written by the layout pass.
@@ -60,7 +64,7 @@ impl FrameStats {
     pub fn to_json(&self) -> String {
         format!(
             "{{\"built_nodes\":{},\"rebuilt_nodes\":{},\"handlers_replaced\":{},\"new_nodes\":{},\"dropped_nodes\":{},\
-             \"taffy_rebuilds\":{},\"measured_leaves\":{},\"layout_nodes_written\":{},\
+             \"taffy_rebuilds\":{},\"taffy_nodes_created\":{},\"taffy_children_reattached\":{},\"measured_leaves\":{},\"layout_nodes_written\":{},\
              \"layout_nodes_changed\":{},\"primitives_built\":{},\"primitives_painted\":{},\
              \"full_damage\":{},\"damage_area\":{:.1}}}",
             self.built_nodes,
@@ -69,6 +73,8 @@ impl FrameStats {
             self.new_nodes,
             self.dropped_nodes,
             self.taffy_rebuilds,
+            self.taffy_nodes_created,
+            self.taffy_children_reattached,
             self.measured_leaves,
             self.layout_nodes_written,
             self.layout_nodes_changed,
@@ -99,6 +105,12 @@ impl fmt::Display for FrameStats {
             f,
             "  taffy_rebuilds       {} (1 means the layout was thrown away)",
             self.taffy_rebuilds
+        )?;
+        writeln!(f, "  taffy_nodes_created  {}", self.taffy_nodes_created)?;
+        writeln!(
+            f,
+            "  taffy_children_reattached {}",
+            self.taffy_children_reattached
         )?;
         writeln!(f, "  measured_leaves        {}", self.measured_leaves)?;
         writeln!(f, "  layout_nodes_written {}", self.layout_nodes_written)?;

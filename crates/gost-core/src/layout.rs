@@ -42,7 +42,13 @@ impl std::error::Error for LayoutError {}
 /// costs the whole tree. Package A2 must make that 0 for local updates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LayoutCounts {
+    /// 1 when the Taffy tree was thrown away and rebuilt from scratch.
+    /// Stays 0 while the engine reuses nodes (the normal frame).
     pub taffy_rebuilds: usize,
+    /// Taffy nodes created this frame: should track genuinely new UI nodes.
+    pub taffy_nodes_created: usize,
+    /// Child lists re-attached because their shape changed.
+    pub taffy_children_reattached: usize,
     pub measured_leaves: usize,
     pub nodes_written: usize,
     pub nodes_changed: usize,
@@ -51,6 +57,10 @@ pub struct LayoutCounts {
 pub struct LayoutEngine {
     taffy: TaffyTree<TextContext>,
     map: Vec<Option<taffy::NodeId>>,
+    /// The arena generation each mapped slot was created for. A different
+    /// generation means the slot was recycled for another node, so its taffy
+    /// node must be dropped and rebuilt rather than restyled.
+    generations: Vec<u32>,
     counts: LayoutCounts,
 }
 
@@ -59,6 +69,7 @@ impl LayoutEngine {
         Self {
             taffy: TaffyTree::new(),
             map: Vec::new(),
+            generations: Vec::new(),
             counts: LayoutCounts::default(),
         }
     }
@@ -78,13 +89,12 @@ impl LayoutEngine {
         let root = tree
             .root()
             .ok_or_else(|| LayoutError("empty tree".into()))?;
-        // A2 replaces this with set_style/mark_dirty on the changed nodes only.
         self.counts = LayoutCounts::default();
-        self.counts.taffy_rebuilds = 1;
-        self.taffy = TaffyTree::new();
-        self.map = vec![None; tree.len()];
+        self.map.resize(tree.len(), None);
+        self.generations.resize(tree.len(), u32::MAX);
+        self.drop_stale_slots(tree);
 
-        let taffy_root = self.build(tree, root)?;
+        let taffy_root = self.reconcile(tree, root)?;
         let available = TaffySize {
             width: AvailableSpace::Definite(viewport.width),
             height: AvailableSpace::Definite(viewport.height),
@@ -126,38 +136,151 @@ impl LayoutEngine {
         Ok(())
     }
 
-    fn build(&mut self, tree: &UiTree, id: NodeId) -> Result<taffy::NodeId, LayoutError> {
+    /// Drops taffy nodes whose arena slot died or was recycled.
+    ///
+    /// Without this the taffy slab grows forever: the live walk can no longer
+    /// reach those nodes, so nothing else would release them.
+    fn drop_stale_slots(&mut self, tree: &UiTree) {
+        for index in 0..self.map.len() {
+            if self.map[index].is_none() {
+                continue;
+            }
+            let id = NodeId(index);
+            let same_incarnation = tree
+                .get(id)
+                .is_some_and(|node| node.generation == self.generations[index]);
+            if same_incarnation {
+                continue;
+            }
+            // Descendants of a live-but-recycled slot are visited through their
+            // own map entries, so release them first and keep the slab tight.
+            let children = tree
+                .get(id)
+                .map(|node| node.children.clone())
+                .unwrap_or_default();
+            for child in children {
+                self.discard_subtree(tree, child);
+            }
+            self.discard(id);
+        }
+    }
+
+    fn discard_subtree(&mut self, tree: &UiTree, id: NodeId) {
+        if let Some(node) = tree.get(id) {
+            let children = node.children.clone();
+            for child in children {
+                self.discard_subtree(tree, child);
+            }
+        }
+        self.discard(id);
+    }
+
+    /// Removes one slot's taffy node and forgets the mapping.
+    fn discard(&mut self, id: NodeId) {
+        if let Some(taffy_id) = self.map.get(id.0).copied().flatten() {
+            let _ = self.taffy.remove(taffy_id);
+        }
+        if let Some(slot) = self.map.get_mut(id.0) {
+            *slot = None;
+        }
+        if let Some(slot) = self.generations.get_mut(id.0) {
+            *slot = u32::MAX;
+        }
+    }
+
+    /// Creates missing taffy nodes, refreshes styles/contexts and re-attaches
+    /// child lists that changed shape, leaving everything else to Taffy's own
+    /// layout cache.
+    fn reconcile(&mut self, tree: &mut UiTree, id: NodeId) -> Result<taffy::NodeId, LayoutError> {
         let node = tree
             .get(id)
             .ok_or_else(|| LayoutError(format!("missing node {}", id.0)))?;
+        let is_text = node.text.is_some();
         let style = to_taffy_style(&node.style);
+        let flags = node.flags;
         let children = node.children.clone();
 
-        let taffy_id = if let Some(text) = &node.text {
-            self.taffy
-                .new_leaf_with_context(
-                    style,
-                    TextContext {
-                        text: text.text.clone(),
-                        style: text.style.clone(),
-                    },
-                )
-                .map_err(|error| LayoutError(error.to_string()))?
-        } else if children.is_empty() {
-            self.taffy
-                .new_leaf(style)
-                .map_err(|error| LayoutError(error.to_string()))?
-        } else {
-            let mut child_ids = Vec::with_capacity(children.len());
-            for child in children {
-                child_ids.push(self.build(tree, child)?);
-            }
-            self.taffy
-                .new_with_children(style, &child_ids)
-                .map_err(|error| LayoutError(error.to_string()))?
-        };
+        // Children first: a brand-new parent must be created with its list in
+        // place, because Taffy has no "empty node that later gets children".
+        let mut child_ids = Vec::with_capacity(children.len());
+        for child in &children {
+            child_ids.push(self.reconcile(tree, *child)?);
+        }
 
-        self.map[id.0] = Some(taffy_id);
+        let taffy_id = match self.map[id.0] {
+            Some(taffy_id) => {
+                if flags.contains(NodeFlags::LAYOUT) {
+                    self.taffy
+                        .set_style(taffy_id, style)
+                        .map_err(|error| LayoutError(error.to_string()))?;
+                    // The measure context is refreshed only with LAYOUT, never
+                    // with PAINT. `set_node_context` marks the node dirty, so
+                    // tying it to PAINT dirtied every text leaf on every frame
+                    // — paint is cleared by the scene pass, which runs later.
+                    if let Some(text) = is_text
+                        .then(|| tree.get(id).and_then(|node| node.text.clone()))
+                        .flatten()
+                    {
+                        self.taffy
+                            .set_node_context(
+                                taffy_id,
+                                Some(TextContext {
+                                    text: text.text,
+                                    style: text.style,
+                                }),
+                            )
+                            .map_err(|error| LayoutError(error.to_string()))?;
+                    }
+                }
+                if flags.contains(NodeFlags::TOPOLOGY) {
+                    let current = self
+                        .taffy
+                        .children(taffy_id)
+                        .map_err(|error| LayoutError(error.to_string()))?;
+                    if current != child_ids {
+                        self.taffy
+                            .set_children(taffy_id, &child_ids)
+                            .map_err(|error| LayoutError(error.to_string()))?;
+                        self.counts.taffy_children_reattached += 1;
+                    }
+                    if let Some(node) = tree.get_mut(id) {
+                        node.flags.remove(NodeFlags::TOPOLOGY);
+                    }
+                }
+                taffy_id
+            }
+            None => {
+                let created = if let Some(text) = is_text
+                    .then(|| tree.get(id).and_then(|node| node.text.clone()))
+                    .flatten()
+                {
+                    self.taffy
+                        .new_leaf_with_context(
+                            style,
+                            TextContext {
+                                text: text.text,
+                                style: text.style,
+                            },
+                        )
+                        .map_err(|error| LayoutError(error.to_string()))?
+                } else if child_ids.is_empty() {
+                    self.taffy
+                        .new_leaf(style)
+                        .map_err(|error| LayoutError(error.to_string()))?
+                } else {
+                    self.taffy
+                        .new_with_children(style, &child_ids)
+                        .map_err(|error| LayoutError(error.to_string()))?
+                };
+                self.map[id.0] = Some(created);
+                self.generations[id.0] = tree
+                    .get(id)
+                    .ok_or_else(|| LayoutError(format!("missing node {}", id.0)))?
+                    .generation;
+                self.counts.taffy_nodes_created += 1;
+                created
+            }
+        };
         Ok(taffy_id)
     }
 

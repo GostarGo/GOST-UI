@@ -225,6 +225,8 @@ impl UiRuntime {
             .layout(&mut self.tree, self.viewport, self.fonts.as_ref())?;
         let counts = self.layout.counts();
         self.stats.taffy_rebuilds = counts.taffy_rebuilds;
+        self.stats.taffy_nodes_created = counts.taffy_nodes_created;
+        self.stats.taffy_children_reattached = counts.taffy_children_reattached;
         self.stats.measured_leaves = counts.measured_leaves;
         self.stats.layout_nodes_written = counts.nodes_written;
         self.stats.layout_nodes_changed = counts.nodes_changed;
@@ -269,6 +271,13 @@ impl UiRuntime {
                 border: gost_core::paint::Border::new(2.0, self.theme.colors.accent),
                 opacity: 1.0,
             });
+        }
+        // The scene pass consumed the paint state. Today it rebuilds the whole
+        // display list, so it clears every node's PAINT; with per-node primitive
+        // ranges (A2c) this becomes "clear the ranges that were rewritten", and
+        // leaving PAINT set would keep re-dirtying text leaves in layout.
+        for node in self.tree.iter_mut() {
+            node.flags.remove(gost_core::NodeFlags::PAINT);
         }
         self.stats.primitives_built = self.scene.primitives.len();
         self.pending_damage = previous
