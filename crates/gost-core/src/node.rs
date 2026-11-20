@@ -37,6 +37,12 @@ impl NodeFlags {
     /// Tracked apart from LAYOUT because re-attaching is a different, and far
     /// more expensive, operation than a style update.
     pub const TOPOLOGY: Self = Self(1 << 4);
+    /// Some node in this subtree still owes work.
+    ///
+    /// Set on the ancestors of every dirty node so the layout pass can skip a
+    /// clean subtree from the top instead of walking into it to discover, one
+    /// node at a time, that nothing there changed.
+    pub const CONTENTS: Self = Self(1 << 5);
 
     #[must_use]
     pub const fn bits(self) -> u8 {
@@ -324,7 +330,23 @@ impl UiTree {
             .map(|child| self.build(child, Some(id), report))
             .collect();
         self.nodes[id.0].children = child_ids;
+        self.mark_ancestors(id, NodeFlags::CONTENTS);
         id
+    }
+
+    /// Marks every ancestor of `id` as containing pending work. Idempotent and
+    /// cheap: it stops walking as soon as it meets a node already marked, which
+    /// is the common case when several children of one parent changed.
+    fn mark_ancestors(&mut self, id: NodeId, flags: NodeFlags) {
+        let mut current = self.get(id).and_then(|node| node.parent);
+        while let Some(parent) = current {
+            let node = &mut self.nodes[parent.0];
+            if node.flags.contains(flags) {
+                return;
+            }
+            node.flags.insert(flags);
+            current = node.parent;
+        }
     }
 
     /// Writes a matched node's fields and reconciles its children.
@@ -408,6 +430,13 @@ impl UiTree {
         node.selected = selected;
         node.role = role;
 
+        // Marking happens once the borrow of `node` is over: the layout pass
+        // cannot tell from a single node whether its subtree is clean, so the
+        // ancestor chain has to carry that fact for the walk to skip anything.
+        if style_changed || text_changed || visual_changed {
+            self.mark_ancestors(id, NodeFlags::CONTENTS);
+        }
+
         self.sync_children(id, children, report);
     }
 
@@ -468,6 +497,7 @@ impl UiTree {
 
         if next != old {
             self.nodes[parent.0].flags.insert(NodeFlags::TOPOLOGY);
+            self.mark_ancestors(parent, NodeFlags::CONTENTS);
         }
         self.nodes[parent.0].children = next;
     }

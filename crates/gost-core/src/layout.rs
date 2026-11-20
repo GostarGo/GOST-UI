@@ -301,23 +301,34 @@ impl LayoutEngine {
             layout.size.width,
             layout.size.height,
         );
-        let children = {
+        let (children, descend) = {
             let node = tree
                 .get_mut(id)
                 .ok_or_else(|| LayoutError(format!("missing node {}", id.0)))?;
             self.counts.nodes_written += 1;
-            if node.rect != rect {
+            let moved = node.rect != rect;
+            if moved {
                 self.counts.nodes_changed += 1;
                 node.rect = rect;
             }
             // Cleared here instead of in a second pass over the whole tree:
             // the observer must not add an O(n) traversal of its own.
             node.flags.remove(NodeFlags::LAYOUT);
-            node.children.clone()
+            let had_work = node
+                .flags
+                .intersects(NodeFlags::TOPOLOGY | NodeFlags::CONTENTS);
+            node.flags.remove(NodeFlags::CONTENTS);
+            // Descend only when this node's own rect moved (so every child's
+            // origin changed with it) or when the subtree still owes work.
+            // Skipping a clean subtree is the whole point of CONTENTS: without
+            // it, `apply` costs a walk over every node on every frame.
+            (node.children.clone(), moved || had_work)
         };
-        for child in children {
-            if let Some(child_taffy) = self.map[child.0] {
-                self.apply(tree, child, child_taffy, Point::new(rect.x, rect.y))?;
+        if descend {
+            for child in children {
+                if let Some(child_taffy) = self.map[child.0] {
+                    self.apply(tree, child, child_taffy, Point::new(rect.x, rect.y))?;
+                }
             }
         }
         Ok(())

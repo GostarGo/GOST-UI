@@ -49,17 +49,30 @@ pub enum Primitive {
     PopClip,
 }
 
+/// The primitives one node contributed to the display list.
+///
+/// A node can appear more than once (its own primitives, then a decoration the
+/// runtime adds for the same node), so these are keyed by id, not indexed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeRange {
+    pub id: gost_core::NodeId,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub primitives: Vec<Primitive>,
+    /// Which slice of `primitives` each node owns. This is what lets damage be
+    /// compared per node instead of positionally: a display list that grows or
+    /// shrinks (a row gaining a shadow) no longer has to repaint everything.
+    pub node_ranges: Vec<NodeRange>,
 }
 
 impl Primitive {
     /// Bounding box for damage tracking. `None` means the primitive can
-    /// affect arbitrary pixels (clip stack changes).
-    /// Bounding box for damage tracking. `None` means the primitive can
     /// affect arbitrary pixels (clip stack changes), so it must never be
-    /// skipped by culling.
+    /// skipped by culling and must never narrow a damage rectangle.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect> {
         let expand = |rect: Rect, amount: f32| {
@@ -98,14 +111,129 @@ impl Primitive {
 impl Scene {
     pub fn clear(&mut self) {
         self.primitives.clear();
+        self.node_ranges.clear();
     }
 
     pub fn push(&mut self, primitive: Primitive) {
         self.primitives.push(primitive);
     }
 
+    /// Appends a primitive and records it as belonging to `id`. Used by the
+    /// runtime for decorations it adds on behalf of a node (the focus ring),
+    /// so those pixels are tracked by the same damage mechanism as the rest.
+    pub fn push_for_node(&mut self, primitive: Primitive, id: gost_core::NodeId) {
+        let start = self.primitives.len();
+        self.primitives.push(primitive);
+        self.node_ranges.push(NodeRange {
+            id,
+            start,
+            end: self.primitives.len(),
+        });
+    }
+
     /// Conservative damage rectangle between two scenes.
+    ///
+    /// Comparison is keyed by node, not by position in the primitive list: an
+    /// update that only adds a shadow to one row used to change the list
+    /// length and therefore repaint the entire window. Now a node's slice is
+    /// diffed against its own previous slice, nodes that appeared or
+    /// disappeared contribute their bounds, and untouched nodes contribute
+    /// nothing regardless of how the list around them shifted.
+    ///
+    /// A primitive without bounds (clip push/pop) still widens the result to
+    /// `Full`, because the clip stack changes pixels far from the node.
     pub fn damage_from(&self, previous: &Scene) -> Damage {
+        if self.node_ranges.is_empty() || previous.node_ranges.is_empty() {
+            return self.damage_from_positional(previous);
+        }
+
+        // Group each node's slices per side, then compare the node's own
+        // content by identity rather than by index. Indices shift whenever an
+        // earlier node grows or shrinks, which is precisely what used to force
+        // a full repaint.
+        let current = group_by_node(&self.node_ranges);
+        let old = group_by_node(&previous.node_ranges);
+
+        let mut damage: Option<Rect> = None;
+        let mut changed = false;
+        let contribute = |rect: Rect, damage: &mut Option<Rect>| {
+            *damage = Some(match *damage {
+                Some(existing) => existing.union(rect),
+                None => rect,
+            });
+        };
+
+        for (id, ranges) in &current {
+            let primitives_changed = match old.get(id) {
+                None => true,
+                Some(previous_ranges) => {
+                    let now: Vec<&Primitive> = ranges
+                        .iter()
+                        .flat_map(|range| &self.primitives[range.clone()])
+                        .collect();
+                    let before: Vec<&Primitive> = previous_ranges
+                        .iter()
+                        .flat_map(|range| &previous.primitives[range.clone()])
+                        .collect();
+                    now != before
+                }
+            };
+            if !primitives_changed {
+                continue;
+            }
+            changed = true;
+            for range in ranges {
+                for primitive in &self.primitives[range.clone()] {
+                    let Some(bounds) = primitive.bounds() else {
+                        return Damage::Full;
+                    };
+                    contribute(bounds, &mut damage);
+                }
+            }
+            if let Some(previous_ranges) = old.get(id) {
+                for range in previous_ranges {
+                    for primitive in &previous.primitives[range.clone()] {
+                        let Some(bounds) = primitive.bounds() else {
+                            return Damage::Full;
+                        };
+                        contribute(bounds, &mut damage);
+                    }
+                }
+            }
+        }
+
+        // Nodes that existed before and are gone now: their old pixels must be
+        // erased, so their old bounds are part of the damage.
+        for (id, ranges) in &old {
+            if current.contains_key(id) {
+                continue;
+            }
+            changed = true;
+            for range in ranges {
+                for primitive in &previous.primitives[range.clone()] {
+                    let Some(bounds) = primitive.bounds() else {
+                        return Damage::Full;
+                    };
+                    contribute(bounds, &mut damage);
+                }
+            }
+        }
+
+        if !changed {
+            return Damage::None;
+        }
+        match damage {
+            Some(rect) => Damage::Rect(rect),
+            // Nothing contributed area: either both scenes are empty or only
+            // zero-sized primitives changed. A clear of the whole surface is
+            // cheaper to reason about than a zero-area rect.
+            None => Damage::Full,
+        }
+    }
+
+    /// The old positional comparison, kept for scenes built by hand without
+    /// node ranges (tests and the snapshot helpers).
+    fn damage_from_positional(&self, previous: &Scene) -> Damage {
         if self.primitives.len() != previous.primitives.len() {
             return Damage::Full;
         }
@@ -262,8 +390,26 @@ impl Scene {
                 Primitive::PopClip => Primitive::PopClip,
             })
             .collect();
-        Self { primitives }
+        // Ranges survive scaling: the indices are unchanged, only coordinates.
+        Self {
+            primitives,
+            node_ranges: self.node_ranges.clone(),
+        }
     }
+}
+
+/// Groups a scene's ranges by node id, preserving order.
+fn group_by_node(
+    ranges: &[NodeRange],
+) -> std::collections::BTreeMap<gost_core::NodeId, Vec<std::ops::Range<usize>>> {
+    let mut map: std::collections::BTreeMap<gost_core::NodeId, Vec<std::ops::Range<usize>>> =
+        std::collections::BTreeMap::new();
+    for range in ranges {
+        map.entry(range.id)
+            .or_default()
+            .push(range.start..range.end);
+    }
+    map
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -311,6 +457,9 @@ fn walk(
         return;
     }
     let opacity = (parent_opacity * node.style.opacity).clamp(0.0, 1.0);
+    // Everything pushed from here until the recursion into children belongs to
+    // this node; that boundary is what makes damage comparable per node.
+    let own_start = scene.primitives.len();
 
     for shadow in &node.style.shadows {
         scene.push(Primitive::Shadow {
@@ -371,11 +520,28 @@ fn walk(
         });
     }
 
+    // Close the node's own range before descending: children own their
+    // slices, and an empty range still has to be recorded so a node that
+    // painted something last frame and nothing now is detected as changed.
+    scene.node_ranges.push(NodeRange {
+        id,
+        start: own_start,
+        end: scene.primitives.len(),
+    });
+
     for &child in &node.children {
         walk(tree, child, theme, scene, opacity);
     }
 
     if node.style.clip {
+        // Attributed to this node: a clip is its own contribution, and a
+        // change here must damage the region its children paint into.
+        let start = scene.primitives.len();
         scene.push(Primitive::PopClip);
+        scene.node_ranges.push(NodeRange {
+            id,
+            start,
+            end: scene.primitives.len(),
+        });
     }
 }

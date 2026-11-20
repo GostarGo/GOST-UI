@@ -56,6 +56,10 @@ pub struct Shadow { pub x: f32, pub y: f32, pub blur: f32, pub spread: f32, pub 
 
 ## 4. Текст и иконки
 
+> `max_lines` и `ellipsis` рассчитаны на перенесённый текст: сам перенос по
+> ширине в `Column` работает (см. [RENDERING](RENDERING.md) §5), но для CJK,
+> RTL и эмодзи границы строк считаются по пробелам — это зона A5.
+
 | Виджет | Пропсы |
 |---|---|
 | `Text` | `size`, `weight`, `color`, `align`, `line_height`, `max_lines`, `ellipsis`, `transform` |

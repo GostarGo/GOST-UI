@@ -252,34 +252,7 @@ impl UiRuntime {
                 self.focus_generation = restored.map_or(0, |id| self.tree.generation(id));
             }
         }
-        self.scene = build_scene(&self.tree, &self.theme);
-        if let Some(rect) = self.focus_rect() {
-            let ring = gost_core::Rect::new(
-                rect.x - 3.0,
-                rect.y - 3.0,
-                rect.width + 6.0,
-                rect.height + 6.0,
-            );
-            self.scene.push(gost_render::Primitive::Stroke {
-                rect: ring,
-                radius: gost_core::Corners {
-                    top_left: 7.0,
-                    top_right: 7.0,
-                    bottom_right: 7.0,
-                    bottom_left: 7.0,
-                },
-                border: gost_core::paint::Border::new(2.0, self.theme.colors.accent),
-                opacity: 1.0,
-            });
-        }
-        // The scene pass consumed the paint state. Today it rebuilds the whole
-        // display list, so it clears every node's PAINT; with per-node primitive
-        // ranges (A2c) this becomes "clear the ranges that were rewritten", and
-        // leaving PAINT set would keep re-dirtying text leaves in layout.
-        for node in self.tree.iter_mut() {
-            node.flags.remove(gost_core::NodeFlags::PAINT);
-        }
-        self.stats.primitives_built = self.scene.primitives.len();
+        self.rebuild_scene();
         self.pending_damage = previous
             .map(|previous| self.scene.damage_from(&previous))
             .unwrap_or(Damage::Full);
@@ -290,6 +263,55 @@ impl UiRuntime {
             Damage::None => 0.0,
         };
         Ok(())
+    }
+
+    /// Rebuilds the display list and consumes `NodeFlags::PAINT`.
+    ///
+    /// The flag is cleared here and nowhere else, because this is the pass
+    /// that repaints: leaving it set keeps text leaves dirty for layout (that
+    /// was a real bug — `set_node_context` keyed off `PAINT` re-measured all
+    /// 519 leaves every frame), and clearing it elsewhere would claim work
+    /// that has not happened. It is a method, not inline code, because both
+    /// `prepare` and `repaint` build the scene: an earlier edit that replaced
+    /// one of those two blocks silently dropped the flag clearing, and the
+    /// duplication is what made that possible.
+    fn rebuild_scene(&mut self) {
+        self.scene = build_scene(&self.tree, &self.theme);
+        // The focus ring is a decoration the runtime adds on a node's behalf,
+        // so it is attributed to that node: keyed damage tracking can then
+        // explain those pixels instead of seeing an anonymous tail primitive.
+        if let Some(id) = self.focus
+            && let Some(rect) = self
+                .tree
+                .get(id)
+                .filter(|node| node.focusable && !node.disabled)
+                .map(|node| node.rect)
+        {
+            let ring = gost_core::Rect::new(
+                rect.x - 3.0,
+                rect.y - 3.0,
+                rect.width + 6.0,
+                rect.height + 6.0,
+            );
+            self.scene.push_for_node(
+                gost_render::Primitive::Stroke {
+                    rect: ring,
+                    radius: gost_core::Corners {
+                        top_left: 7.0,
+                        top_right: 7.0,
+                        bottom_right: 7.0,
+                        bottom_left: 7.0,
+                    },
+                    border: gost_core::paint::Border::new(2.0, self.theme.colors.accent),
+                    opacity: 1.0,
+                },
+                id,
+            );
+        }
+        for node in self.tree.iter_mut() {
+            node.flags.remove(gost_core::NodeFlags::PAINT);
+        }
+        self.stats.primitives_built = self.scene.primitives.len();
     }
 
     /// Paints the current scene with the CPU renderer.
@@ -373,13 +395,12 @@ impl UiRuntime {
 
     /// Rebuilds the scene and repaints after a theme change without touching state.
     pub fn repaint(&mut self) -> Result<(), RuntimeError> {
-        self.scene = build_scene(&self.tree, &self.theme);
+        self.rebuild_scene();
         self.previous_scene = None;
         self.pending_damage = Damage::Full;
         // A theme swap rebuilds the display list and forces a full repaint, but
         // it does not touch the tree or layout, so those counters stay as they
         // were: that distinction is the point of measuring them separately.
-        self.stats.primitives_built = self.scene.primitives.len();
         self.stats.full_damage = true;
         self.stats.damage_area = gost_core::FrameStats::viewport_damage_area(self.viewport);
         self.paint_cpu()

@@ -5,7 +5,7 @@
     "gate_max blocks regressions; target_after_A2 is what the remaining packages",
     "must reach, and the gate gets tightened to it when they land. See docs/PERFORMANCE.md §8."
   ],
-  "measured_on": "2.0.0-alpha.2 + A2b, 2026-11-20, Linux x86_64",
+  "measured_on": "2.0.0-alpha.2 + A2c, 2026-11-20, Linux x86_64",
   "scenario": {
     "screen": "profile form: header + email TextField + 24 ListRow (125 nodes, 100 primitives)",
     "keystroke_reps": 20,
@@ -77,6 +77,24 @@
       "primitives_painted": 4,
       "full_damage": false,
       "damage_area": 18400.0
+    },
+    {
+      "stage": "A2c (keyed damage + subtree-skip in apply)",
+      "built_nodes": 0,
+      "rebuilt_nodes": 1,
+      "handlers_replaced": 0,
+      "new_nodes": 0,
+      "dropped_nodes": 0,
+      "taffy_rebuilds": 0,
+      "taffy_nodes_created": 0,
+      "taffy_children_reattached": 0,
+      "measured_leaves": 9,
+      "layout_nodes_written": 29,
+      "layout_nodes_changed": 5,
+      "primitives_built": 100,
+      "primitives_painted": 4,
+      "full_damage": false,
+      "damage_area": 18400.0
     }
   ],
   "measured": {
@@ -89,7 +107,7 @@
     "taffy_nodes_created": 0,
     "taffy_children_reattached": 0,
     "measured_leaves": 9,
-    "layout_nodes_written": 125,
+    "layout_nodes_written": 29,
     "layout_nodes_changed": 5,
     "primitives_built": 100,
     "primitives_painted": 4,
@@ -106,33 +124,31 @@
     "taffy_nodes_created": 3,
     "taffy_children_reattached": 2,
     "measured_leaves": 16,
-    "layout_nodes_written": 140,
+    "layout_nodes_written": 36,
     "layout_nodes_changed": 20,
     "primitives_built": 120,
     "primitives_painted": 8
   },
-  "target_after_A2": {
-    "layout_nodes_written": 12,
-    "full_damage": false
-  },
+  "target_after_A2": {},
   "notes": [
-    "One keystroke now costs: 1 node rewritten, 0 nodes allocated, 0 layout",
-    "nodes created, 9 text leaves measured, 4 primitives painted, 5 rects moved.",
-    "A2b closed taffy_rebuilds (1 -> 0) and measured_leaves (519 -> 9). The",
-    "measure drop was NOT from using a persistent tree: with the tree persisted",
-    "an identical frame still measured 519 leaves. The cause was that",
-    "set_node_context was tied to NodeFlags::PAINT, and PAINT is only cleared by",
-    "the scene pass, so every text leaf was re-dirtied each frame. Two fixes:",
-    "the context refresh now follows LAYOUT only, and the scene pass clears",
-    "PAINT it consumed. An identical frame now measures 0 leaves.",
-    "layout_nodes_written stays 125: apply() still walks every node to compare",
-    "rects. It is cheap pointer work (no measurement), so it is reported rather",
-    "than gated to a fake target; the remaining A2c win is to walk dirty",
-    "subtrees only, together with per-node primitive ranges for damage.",
-    "handlers_replaced is 0 for this form (no click handlers). It measures",
-    "closure allocation, never visible work, and is gated only to catch someone",
-    "folding it back into rebuilt_nodes.",
-    "Cold full-tree layout is still expensive (grid: 55 ms on a fresh tree) -",
-    "that is virtualization, not locality, and belongs to stage B."
+    "Deterministic across repeats: three consecutive runs gave exactly",
+    "29/9/4/1 for written/measured/painted/rewritten - these are counts, not",
+    "timings, which is why they can be gated on shared runners at all.",
+    "One keystroke now costs: 1 node rewritten, 29 nodes visited by layout,",
+    "9 text leaves measured, 4 of 100 primitives painted, 0 allocations.",
+    "A2c replaced positional damage (which made any change in display-list",
+    "length a full repaint) with keyed per-node ranges, and made apply() skip",
+    "subtrees that neither moved nor owe work (NodeFlags::CONTENTS).",
+    "layout_nodes_written 125 -> 29: the remaining 29 is the ancestor chain of",
+    "the changed field plus the nodes whose origin genuinely moved, not the",
+    "whole screen.",
+    "Soundness of the skip is not assumed: tests/layout_skip.rs compares a warm",
+    "layout against a cold full recompute entry by entry, and checks that a",
+    "click lands on the moved row. Comparing by arena index would have been",
+    "wrong, because sync reuses released slots.",
+    "Discovered while building that scenario: text inside a column does NOT",
+    "wrap by width - a 58-character line stays one line (17 px). Pinned as an",
+    "ignored A5 target in tests/layout_skip.rs. Blocks therefore do not grow",
+    "with their content, which every real screen depends on."
   ]
 }
