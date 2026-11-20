@@ -1,0 +1,130 @@
+//! Per-frame work counters.
+//!
+//! These exist so "the update got localized" is a measurement instead of an
+//! impression. Timing alone cannot prove locality: a hosted runner is noisy,
+//! while a count of rebuilt nodes, re-measured leaves and painted primitives is
+//! deterministic and reviewable in a PR diff.
+//!
+//! The baseline in `docs/bench/locality-baseline.json` records what the current
+//! full-rebuild engine costs; packages A1–A2 are expected to *lower* those
+//! numbers, and the CI gate fails if they grow.
+
+use std::fmt;
+
+/// Counters for one frame: build -> layout -> scene -> paint.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameStats {
+    /// Nodes constructed from `Element` this frame (A1: should approach the
+    /// number of genuinely new nodes).
+    pub built_nodes: usize,
+    /// Nodes whose subtree was re-run from a state closure (`Element::region`).
+    /// Always 0 until A3.
+    pub rebuilt_nodes: usize,
+    /// Nodes added to the arena this frame.
+    pub new_nodes: usize,
+    /// Nodes released from the arena this frame.
+    pub dropped_nodes: usize,
+    /// Whether the Taffy tree was thrown away and rebuilt from scratch
+    /// (today: every frame — A2 must make this 0 for local updates).
+    pub taffy_rebuilds: usize,
+    /// Text leaves the measure callback ran for.
+    pub measured_leaves: usize,
+    /// Nodes whose rect was written by the layout pass.
+    pub layout_nodes_written: usize,
+    /// Of those, nodes whose rect actually changed.
+    pub layout_nodes_changed: usize,
+    /// Primitives emitted into the scene.
+    pub primitives_built: usize,
+    /// Primitives actually handed to the renderer (A2: must drop to the
+    /// primitives overlapping the damage rect).
+    pub primitives_painted: usize,
+    /// True when the frame repainted the whole surface.
+    pub full_damage: bool,
+    /// Damage area in logical px², or the whole viewport when `full_damage`.
+    pub damage_area: f32,
+}
+
+impl FrameStats {
+    pub fn viewport_damage_area(viewport: crate::geometry::Size) -> f32 {
+        viewport.width.max(0.0) * viewport.height.max(0.0)
+    }
+
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"built_nodes\":{},\"rebuilt_nodes\":{},\"new_nodes\":{},\"dropped_nodes\":{},\
+             \"taffy_rebuilds\":{},\"measured_leaves\":{},\"layout_nodes_written\":{},\
+             \"layout_nodes_changed\":{},\"primitives_built\":{},\"primitives_painted\":{},\
+             \"full_damage\":{},\"damage_area\":{:.1}}}",
+            self.built_nodes,
+            self.rebuilt_nodes,
+            self.new_nodes,
+            self.dropped_nodes,
+            self.taffy_rebuilds,
+            self.measured_leaves,
+            self.layout_nodes_written,
+            self.layout_nodes_changed,
+            self.primitives_built,
+            self.primitives_painted,
+            self.full_damage,
+            self.damage_area
+        )
+    }
+}
+
+impl fmt::Display for FrameStats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "  built_nodes          {}", self.built_nodes)?;
+        writeln!(f, "  rebuilt_nodes        {}", self.rebuilt_nodes)?;
+        writeln!(f, "  new_nodes            {}", self.new_nodes)?;
+        writeln!(f, "  dropped_nodes        {}", self.dropped_nodes)?;
+        writeln!(
+            f,
+            "  taffy_rebuilds       {} (1 means the layout was thrown away)",
+            self.taffy_rebuilds
+        )?;
+        writeln!(f, "  measured_leaves        {}", self.measured_leaves)?;
+        writeln!(f, "  layout_nodes_written {}", self.layout_nodes_written)?;
+        writeln!(f, "  layout_nodes_changed {}", self.layout_nodes_changed)?;
+        writeln!(f, "  primitives_built     {}", self.primitives_built)?;
+        writeln!(f, "  primitives_painted   {}", self.primitives_painted)?;
+        writeln!(
+            f,
+            "  damage               {} ({:.0} px²)",
+            if self.full_damage { "FULL" } else { "rect" },
+            self.damage_area
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_all_zero() {
+        let stats = FrameStats::default();
+        assert_eq!(stats.built_nodes, 0);
+        assert!(!stats.full_damage);
+        assert_eq!(stats.damage_area, 0.0);
+    }
+
+    #[test]
+    fn json_covers_every_counter() {
+        let stats = FrameStats {
+            built_nodes: 7,
+            primitives_painted: 3,
+            full_damage: true,
+            damage_area: 12.5,
+            ..FrameStats::default()
+        };
+        let json = stats.to_json();
+        for key in [
+            "\"built_nodes\":7",
+            "\"primitives_painted\":3",
+            "\"full_damage\":true",
+            "\"damage_area\":12.5",
+        ] {
+            assert!(json.contains(key), "missing {key} in {json}");
+        }
+    }
+}

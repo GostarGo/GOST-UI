@@ -12,6 +12,65 @@ use crate::style::Style;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub usize);
 
+/// What must be redone for this node on the next frame.
+///
+/// Kept as explicit bits rather than a blanket "dirty" flag because the whole
+/// point of the split is that a text change must not imply a layout pass, and
+/// a scroll must not imply either of them beyond paint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeFlags(u8);
+
+impl NodeFlags {
+    pub const NONE: Self = Self(0);
+    /// The node's `Element` subtree must be re-run (state region changed).
+    pub const BUILD: Self = Self(1 << 0);
+    /// The node's style or measured content changed: layout must revisit it.
+    pub const LAYOUT: Self = Self(1 << 1);
+    /// The node's visual fields changed: only the scene range needs a rewrite.
+    pub const PAINT: Self = Self(1 << 2);
+    /// The semantics snapshot changed (role/label/state), used by A11y bridges.
+    pub const A11Y: Self = Self(1 << 3);
+
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    pub fn remove(&mut self, other: Self) {
+        self.0 &= !other.0;
+    }
+
+    pub fn set(&mut self, other: Self, on: bool) {
+        if on {
+            self.insert(other);
+        } else {
+            self.remove(other);
+        }
+    }
+}
+
+impl std::ops::BitOr for NodeFlags {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 #[derive(Clone)]
 pub struct UiNode {
     pub id: NodeId,
@@ -32,6 +91,8 @@ pub struct UiNode {
     pub disabled: bool,
     pub selected: bool,
     pub role: Role,
+    /// Set while the node still needs work this frame; cleared stage by stage.
+    pub flags: NodeFlags,
 }
 
 impl std::fmt::Debug for UiNode {
@@ -102,6 +163,8 @@ impl UiTree {
             disabled,
             selected,
             role,
+            // Every freshly built node has no layout and no scene range yet.
+            flags: NodeFlags::LAYOUT | NodeFlags::PAINT,
         });
 
         let child_ids: Vec<NodeId> = children

@@ -7,6 +7,43 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versioning: [SemVer](ht
 
 ### Added
 
+- Пакет A0 — измеримость локальности обновления (база для этапа «ядро»):
+  - `gost_core::FrameStats` — счётчики одного кадра (`built_nodes`,
+    `new_nodes`/`dropped_nodes`, `taffy_rebuilds`, `measured_leaves`,
+    `layout_nodes_written`/`_changed`, `primitives_built`/`_painted`, damage);
+  - `gost_core::NodeFlags` (`BUILD`/`LAYOUT`/`PAINT`/`A11Y`) на узле — разные
+    стадии работы больше не одно и то же «грязно»;
+  - `LayoutEngine::counts()` — сколько листьев переизмерено и сколько rect'ов
+    реально изменилось;
+  - `UiRuntime::stats()`;
+  - `examples/perf --assert-locality [--json]` — сценарий «один символ в поле
+    на экране с 24 строк»;
+  - гейт `scripts/ci/locality-check.sh` + `docs/bench/locality-baseline.json`
+    и CI-job `Locality`: падает, если счётчик перерос `gate_max`, и подсказывает
+    затянуть baseline, когда число уже достигло цели A2;
+  - `crates/gost-runtime/tests/locality.rs` — активные инварианты (пустой кадр
+    не красит ничего; сегодня ввод пересобирает весь экран) плюс четыре
+    критерия A1/A2 под `#[ignore]`, которые сегодня падают.
+- Замерено, сколько стоит один ввод с клавиатуры: 125 пересобранных узлов,
+  519 переизмеренных листов текста, 125 сброшенных и 125 созданных NodeId,
+  100 отрисованных примитивов при damage-регионе в 5.5% экрана. Цель A1/A2 —
+  ≤3 / ≤8 / 0 / ≤20 (PERFORMANCE §8).
+
+### Changed
+
+- `perf`-харнес больше не зависит от порядка стадий ручного сравнения: у
+  `TextField`-сценария общий код с примерами, чтобы счётчики и тайминги
+  измеряли одно и то же дерево.
+
+### Fixed
+
+- Тест `reordered_rows_keep_their_node_ids` проходил вакуумно — сравнивались
+  два пустых списка, потому что ключи в дереве не выставляет ни один виджет.
+  Добавлен assert на непустоту: тест падает по правильной причине, а не
+  имитирует зелёный.
+
+### Added
+
 - CI/CD по всем целевым платформам: тесты с реальным GPU-рендерингом
   (Linux/macOS/Windows), smoke-прогоны настоящих окон (X11, Wayland через
   headless Weston, macOS, Windows), compile-гейты Android (arm64/armv7/x86_64)

@@ -53,6 +53,7 @@ pub struct UiRuntime {
     previous_scene: Option<Scene>,
     pending_damage: Damage,
     focus: Option<NodeId>,
+    stats: gost_core::FrameStats,
 }
 
 impl UiRuntime {
@@ -75,7 +76,14 @@ impl UiRuntime {
             previous_scene: None,
             pending_damage: Damage::Full,
             focus: None,
+            stats: gost_core::FrameStats::default(),
         }
+    }
+
+    /// How much work the last frame actually did. See `gost_core::FrameStats`.
+    #[must_use]
+    pub fn stats(&self) -> gost_core::FrameStats {
+        self.stats
     }
 
     pub fn viewport(&self) -> Size {
@@ -109,9 +117,21 @@ impl UiRuntime {
     /// Rebuilds tree/layout/scene without painting. Used by GPU presenters.
     pub fn prepare(&mut self, element: Element) -> Result<(), RuntimeError> {
         let previous = self.previous_scene.take();
+        let previous_nodes = self.tree.len();
+        self.stats = gost_core::FrameStats::default();
+        // Today every prepare() replaces the whole tree. A1 turns this into a
+        // keyed sync, after which these counters become the locality proof.
         self.tree = UiTree::from_element(element);
+        self.stats.built_nodes = self.tree.len();
+        self.stats.new_nodes = self.tree.len();
+        self.stats.dropped_nodes = previous_nodes;
         self.layout
             .layout(&mut self.tree, self.viewport, self.fonts.as_ref())?;
+        let counts = self.layout.counts();
+        self.stats.taffy_rebuilds = counts.taffy_rebuilds;
+        self.stats.measured_leaves = counts.measured_leaves;
+        self.stats.layout_nodes_written = counts.nodes_written;
+        self.stats.layout_nodes_changed = counts.nodes_changed;
         if let Some(id) = self.focus {
             let valid = self
                 .tree
@@ -141,9 +161,16 @@ impl UiRuntime {
                 opacity: 1.0,
             });
         }
+        self.stats.primitives_built = self.scene.primitives.len();
         self.pending_damage = previous
             .map(|previous| self.scene.damage_from(&previous))
             .unwrap_or(Damage::Full);
+        self.stats.full_damage = self.pending_damage == Damage::Full;
+        self.stats.damage_area = match self.pending_damage {
+            Damage::Full => gost_core::FrameStats::viewport_damage_area(self.viewport),
+            Damage::Rect(rect) => rect.width.max(0.0) * rect.height.max(0.0),
+            Damage::None => 0.0,
+        };
         Ok(())
     }
 
@@ -164,7 +191,7 @@ impl UiRuntime {
             None
         };
         let scene = scaled_scene.as_ref().unwrap_or(&self.scene);
-        let partial = match damage {
+        match damage {
             Damage::Rect(rect) => {
                 // A full-size clip mask is only cheaper on small phone pixmaps.
                 // Large windows (iPad/desktop/4K) stay on full repaint.
@@ -176,6 +203,9 @@ impl UiRuntime {
                         self.renderer.draw(primitive);
                     }
                     self.renderer.end();
+                    // No culling yet: the whole scene goes to the renderer
+                    // whichever way we get here. A2 makes this a real count.
+                    self.stats.primitives_painted = scene.primitives.len();
                     self.previous_scene = Some(self.scene.clone());
                     return Ok(());
                 }
@@ -187,18 +217,17 @@ impl UiRuntime {
                     (rect.width + margin * 2.0) * self.scale,
                     (rect.height + margin * 2.0) * self.scale,
                 );
-                self.renderer.begin_damage(physical, rect)
+                self.renderer.begin_damage(physical, rect);
             }
-            _ => {
-                self.renderer.begin(physical);
-                false
-            }
+            _ => self.renderer.begin(physical),
         };
-        let _ = partial;
+        let mut painted = 0usize;
         for primitive in &scene.primitives {
             self.renderer.draw(primitive);
+            painted += 1;
         }
         self.renderer.end();
+        self.stats.primitives_painted = painted;
         self.previous_scene = Some(self.scene.clone());
         Ok(())
     }
@@ -218,6 +247,12 @@ impl UiRuntime {
         self.scene = build_scene(&self.tree, &self.theme);
         self.previous_scene = None;
         self.pending_damage = Damage::Full;
+        // A theme swap rebuilds the display list and forces a full repaint, but
+        // it does not touch the tree or layout, so those counters stay as they
+        // were: that distinction is the point of measuring them separately.
+        self.stats.primitives_built = self.scene.primitives.len();
+        self.stats.full_damage = true;
+        self.stats.damage_area = gost_core::FrameStats::viewport_damage_area(self.viewport);
         self.paint_cpu()
     }
 

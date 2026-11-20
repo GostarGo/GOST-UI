@@ -23,12 +23,12 @@ use std::process;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gost_core::{Element, LayoutEngine, Rect, Size, Theme};
+use gost_core::{Element, FrameStats, LayoutEngine, Rect, Size, Theme};
 use gost_render::{Renderer, build_scene};
 use gost_render_cpu::CpuRenderer;
 use gost_runtime::UiRuntime;
 use gost_text::FontRegistry;
-use gost_widgets::{Button, Column, ListRow, Row, ScrollView, Text, Widget};
+use gost_widgets::{Button, Column, ListRow, Row, ScrollView, Text, TextField, Widget};
 
 type SceneBuilder = fn(&Theme) -> Element;
 
@@ -210,6 +210,52 @@ fn run(scene: &Scene, fonts: &Rc<FontRegistry>, theme: &Theme) -> Sample {
     sample
 }
 
+/// A profile screen with one editable field — the shape a real form has.
+/// The keystroke changes exactly one `TextField` value; everything around it
+/// is unchanged content, so the honest cost of the update is a handful of
+/// nodes, not the whole screen.
+fn typed(count: usize) -> Element {
+    let theme = Theme::dark();
+    let mut column = Column::new()
+        .gap(8.0)
+        .padding(16.0)
+        .child(Text::new("Профиль").size(24.0))
+        .child(
+            TextField::new("email")
+                .value(format!("user{name:03}@example.com", name = count % 1000)),
+        )
+        .child(Text::new("Группы").size(16.0));
+    for index in 0..24 {
+        column = column.child(
+            ListRow::new(format!("Группа {index:02}"))
+                .subtitle("Ежедневные задачи")
+                .meta(format!("{} мс", 10 + index)),
+        );
+    }
+    column.build(&theme)
+}
+
+/// Locality scenario: how much work one keystroke costs.
+///
+/// Today one character in one field rebuilds the entire tree, relayouts it and
+/// repaints every primitive; A1/A2 must drive these numbers to a handful of
+/// nodes. Printed as JSON so `scripts/ci/locality-check.sh` can gate growth.
+fn locality(reps: usize) -> FrameStats {
+    let mut runtime = UiRuntime::new(Size::new(393.0, 852.0), Theme::dark());
+    runtime.prepare(typed(0)).expect("first frame");
+    runtime.paint_cpu().expect("first paint");
+    let mut last = FrameStats::default();
+    for index in 1..=reps {
+        if let Err(error) = runtime.prepare(typed(index)) {
+            eprintln!("locality prepare: {error}");
+            process::exit(1);
+        }
+        let _ = runtime.paint_cpu();
+        last = runtime.stats();
+    }
+    last
+}
+
 /// End-to-end frame the way the platform loop performs it. The runtime owns
 /// its FontRegistry, which is also why this number exceeds the sum of the
 /// stages: `UiRuntime::new` loads the five embedded Inter faces per instance.
@@ -247,11 +293,13 @@ struct Report {
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut json = false;
+    let mut locality_mode = false;
     let mut only: Option<String> = None;
     let mut reps_override: Option<usize> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--assert-locality" => locality_mode = true,
             "--scene" => only = args.next(),
             "--reps" => reps_override = args.next().and_then(|value| value.parse().ok()),
             other => {
@@ -259,6 +307,20 @@ fn main() {
                 process::exit(2);
             }
         }
+    }
+
+    if locality_mode {
+        let reps = reps_override.unwrap_or(20);
+        let stats = locality(reps);
+        if json {
+            print!("{{\"keystroke_reps\":{reps},\"per_frame\":");
+            println!("{}", stats.to_json());
+            println!("}}");
+        } else {
+            println!("one keystroke, averaged over {reps} frames:");
+            print!("{stats}");
+        }
+        return;
     }
 
     let fonts = Rc::new(FontRegistry::embedded());

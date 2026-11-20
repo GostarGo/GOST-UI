@@ -14,7 +14,7 @@ use taffy::{TaffyTree, compute_leaf_layout};
 use crate::geometry::{
     Dimension, EdgeInsets, EdgeInsetsAuto, LengthPercentageAuto as OwnLpa, Point, Rect, Size,
 };
-use crate::node::{NodeId, UiTree};
+use crate::node::{NodeFlags, NodeId, UiTree};
 use crate::style::{Align, Display, FlexDirection, GridTrack, Justify, Position, Style, TextStyle};
 use crate::text::{MeasuredText, TextMeasurer};
 
@@ -35,9 +35,23 @@ impl std::fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
+/// How much work the last layout pass actually did.
+///
+/// `taffy_rebuilds` is the honest counter for the current design: the engine
+/// still throws its `TaffyTree` away on every call, so a change to one leaf
+/// costs the whole tree. Package A2 must make that 0 for local updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LayoutCounts {
+    pub taffy_rebuilds: usize,
+    pub measured_leaves: usize,
+    pub nodes_written: usize,
+    pub nodes_changed: usize,
+}
+
 pub struct LayoutEngine {
     taffy: TaffyTree<TextContext>,
     map: Vec<Option<taffy::NodeId>>,
+    counts: LayoutCounts,
 }
 
 impl LayoutEngine {
@@ -45,7 +59,14 @@ impl LayoutEngine {
         Self {
             taffy: TaffyTree::new(),
             map: Vec::new(),
+            counts: LayoutCounts::default(),
         }
+    }
+
+    /// Counters of the most recent [`Self::layout`] call.
+    #[must_use]
+    pub fn counts(&self) -> LayoutCounts {
+        self.counts
     }
 
     pub fn layout(
@@ -57,6 +78,9 @@ impl LayoutEngine {
         let root = tree
             .root()
             .ok_or_else(|| LayoutError("empty tree".into()))?;
+        // A2 replaces this with set_style/mark_dirty on the changed nodes only.
+        self.counts = LayoutCounts::default();
+        self.counts.taffy_rebuilds = 1;
         self.taffy = TaffyTree::new();
         self.map = vec![None; tree.len()];
 
@@ -66,10 +90,12 @@ impl LayoutEngine {
             height: AvailableSpace::Definite(viewport.height),
         };
 
+        let mut measured_leaves = 0usize;
         self.taffy
             .compute_layout_with_measure(taffy_root, available, |inputs, _id, context, style| {
                 match context {
                     Some(context) => {
+                        measured_leaves += 1;
                         let max_width =
                             inputs
                                 .known_dimensions
@@ -94,6 +120,7 @@ impl LayoutEngine {
                 }
             })
             .map_err(|error| LayoutError(error.to_string()))?;
+        self.counts.measured_leaves = measured_leaves;
 
         self.apply(tree, root, taffy_root, Point::ZERO)?;
         Ok(())
@@ -135,7 +162,7 @@ impl LayoutEngine {
     }
 
     fn apply(
-        &self,
+        &mut self,
         tree: &mut UiTree,
         id: NodeId,
         taffy_id: taffy::NodeId,
@@ -155,7 +182,14 @@ impl LayoutEngine {
             let node = tree
                 .get_mut(id)
                 .ok_or_else(|| LayoutError(format!("missing node {}", id.0)))?;
-            node.rect = rect;
+            self.counts.nodes_written += 1;
+            if node.rect != rect {
+                self.counts.nodes_changed += 1;
+                node.rect = rect;
+            }
+            // Cleared here instead of in a second pass over the whole tree:
+            // the observer must not add an O(n) traversal of its own.
+            node.flags.remove(NodeFlags::LAYOUT);
             node.children.clone()
         };
         for child in children {

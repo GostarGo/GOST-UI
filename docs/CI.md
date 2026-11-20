@@ -29,6 +29,7 @@ CI здесь — не галочка, а способ не врать себе 
 | `Smoke · Windows window (DX12)` | windows | L2 | интерактивной сессии на раннере нет |
 | `Android · arm64 / armv7 / x86_64` | ubuntu | L0 | запуск, IME, lifecycle surface |
 | `iOS · device + simulator` | macos | L0 | запуск в симуляторе |
+| `Locality · счётчики на ввод` | ubuntu | метрика | время кадра и RSS — только счётчики |
 | `Size budget · 3 ОС` | три ОС | метрика | RSS и время кадра в CI не измеряются |
 
 ### Почему `GOST_REQUIRE_GPU=1` стоит глобально
@@ -91,6 +92,12 @@ xvfb-run -a --server-args="-screen 0 1280x900x24" scripts/ci/x11-click.sh
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json GOST_REQUIRE_GPU=1 \
   scripts/cargo.sh test -p gost-render-gpu --features gles
 
+# Что стоит как «открытые критерии» (сегодня падает — это список задач A1/A2):
+cargo test -p gost-runtime --test locality -- --ignored
+
+# Локальность обновления (счётчики вместо таймингов):
+./scripts/ci/locality-check.sh
+
 # Android: NDK обязателен — build-скрипт android-activity компилирует C++ glue.
 export ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/<version>"
 PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
@@ -108,6 +115,10 @@ PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
 - GPU-прогон упал на CPU-презентер (`GOST_SMOKE_GPU=1`);
 - `window_backend` не совпал с ожидаемым;
 - клик не дошёл до хендлера (X11);
+- любой счётчик локальности выше `gate_max` из
+  [bench/locality-baseline.json](bench/locality-baseline.json) — например, если
+  правка добавила пересборку дерева там, где раньше хватало трёх узлов
+  ([PERFORMANCE](PERFORMANCE.md) §8);
 - размер: CPU base > 5,00 MiB, GPU base > 8,50 MiB, desktop-конфиг
   (`gpu,gles,decorations`) > 10,00 MiB, сборка со всеми фичами > 12,00 MiB
   (всё — на Linux; macOS/Windows отчитываются без гейта);

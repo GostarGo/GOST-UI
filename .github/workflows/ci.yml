@@ -70,6 +70,25 @@ jobs:
       - run: cargo test --workspace --all-features
 
   # ---------------------------------------------------------------------------
+  # Locality: how much work one keystroke costs. Counters, not timings, so
+  # this is safe to enforce on shared runners (docs/bench/locality-baseline.json).
+  # ---------------------------------------------------------------------------
+  locality:
+    name: Locality · counters per keystroke
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Compare counters with the baseline
+        run: ./scripts/ci/locality-check.sh
+      # Целевые инварианты A1/A2 живут в `#[ignore]` и запускаются вручную
+      # (`cargo test -p gost-runtime --test locality -- --ignored`). В CI их
+      # нет намеренно: шаг с continue-on-error приучает игнорировать красный.
+
+  # ---------------------------------------------------------------------------
   # Real windows on real display servers: windowing, present, DPI, pointer
   # routing and clean exit — things no unit test can see.
   # ---------------------------------------------------------------------------

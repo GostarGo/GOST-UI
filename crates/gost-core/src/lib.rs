@@ -10,6 +10,7 @@ pub mod layout;
 pub mod node;
 pub mod paint;
 pub mod path;
+pub mod stats;
 pub mod style;
 pub mod text;
 pub mod theme;
@@ -21,10 +22,11 @@ pub use geometry::{
     Corners, Dimension, EdgeInsets, EdgeInsetsAuto, LengthPercentage, LengthPercentageAuto, Point,
     Rect, Size,
 };
-pub use layout::{LayoutEngine, LayoutError};
-pub use node::{NodeId, UiNode, UiTree};
+pub use layout::{LayoutCounts, LayoutEngine, LayoutError};
+pub use node::{NodeFlags, NodeId, UiNode, UiTree};
 pub use paint::{Border, Gradient, GradientStop, Paint, Shadow};
 pub use path::{IconData, IconDef, IconShape, IconShapeDef, PathCommand, PathData, ShapeSource};
+pub use stats::FrameStats;
 pub use style::{
     Align, Display, FlexDirection, Justify, Position, Style, TextAlign, TextStyle, Weight,
 };
