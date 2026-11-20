@@ -141,4 +141,9 @@ impl GpuSurface {
     pub fn adapter_name(&self) -> &str {
         &self.context.adapter_name
     }
+
+    /// Name of the active wgpu backend (lower-case, e.g. `vulkan`, `metal`).
+    pub fn backend_name(&self) -> String {
+        format!("{:?}", self.context.backend).to_lowercase()
+    }
 }

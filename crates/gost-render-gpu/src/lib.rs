@@ -205,6 +205,24 @@ pub fn save_rgba(
 mod tests {
     use super::*;
 
+    /// Headless context for tests.
+    ///
+    /// Locally a missing adapter only skips. With `GOST_REQUIRE_GPU=1` (what CI
+    /// sets) a missing adapter fails the run, so a GPU job can never report a
+    /// green suite while having rendered nothing.
+    fn test_context() -> Option<GpuContext> {
+        match GpuContext::headless() {
+            Ok(context) => Some(context),
+            Err(error) => {
+                if std::env::var("GOST_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("GOST_REQUIRE_GPU=1 but no wgpu adapter: {error}");
+                }
+                eprintln!("skip: no wgpu adapter ({error})");
+                None
+            }
+        }
+    }
+
     #[test]
     fn renders_rect_and_text() {
         use gost_core::geometry::Rect;
@@ -212,8 +230,7 @@ mod tests {
         use gost_core::style::{TextStyle, Weight};
         use gost_render::{Primitive, Scene};
 
-        let Ok(context) = GpuContext::headless() else {
-            eprintln!("skip: no wgpu adapter");
+        let Some(context) = test_context() else {
             return;
         };
         let mut scene = Scene::default();
@@ -238,10 +255,46 @@ mod tests {
         assert!(colored > 100, "expected rendered pixels, got {colored}");
     }
 
+    /// Guards against "the GPU drew something, just not the scene": fills must
+    /// land where the scene says and must not bleed outside their rect.
+    #[test]
+    fn rendered_pixels_match_scene_geometry() {
+        use gost_core::geometry::Rect;
+        use gost_core::paint::Paint;
+        use gost_render::{Primitive, Scene};
+
+        let Some(context) = test_context() else {
+            return;
+        };
+        let size = Size::new(64.0, 64.0);
+        let mut scene = Scene::default();
+        scene.push(Primitive::Fill {
+            rect: Rect::new(8.0, 8.0, 32.0, 32.0),
+            radius: gost_core::Corners::ZERO,
+            paint: Paint::Solid(Color::hex(0x00FF00)),
+        });
+        let fonts = FontRegistry::embedded();
+        let pixels = render_scene_headless(&context, &scene, size, &fonts).expect("render");
+        let (pixels, _) = pixels.as_chunks::<4>();
+        let at = |x: usize, y: usize| pixels[y * 64 + x];
+        // Pure channel endpoints (0x00/0xFF) are fixed points of the sRGB
+        // transfer, so this stays valid whatever gamma path the shader takes.
+        let inside = at(24, 24);
+        assert!(
+            inside[1] > 240 && inside[0] < 8 && inside[2] < 8 && inside[3] > 240,
+            "inside the fill must be opaque green, got {inside:?}"
+        );
+        for (label, pixel) in [("above", at(2, 2)), ("right", at(50, 50))] {
+            assert!(
+                pixel[3] < 8,
+                "the {label} pixel must stay cleared/transparent, got {pixel:?}"
+            );
+        }
+    }
+
     #[test]
     fn headless_clear_works() {
-        let Ok(context) = GpuContext::headless() else {
-            eprintln!("skip: no wgpu adapter");
+        let Some(context) = test_context() else {
             return;
         };
         eprintln!("adapter: {} ({:?})", context.adapter_name, context.backend);
