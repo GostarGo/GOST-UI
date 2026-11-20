@@ -218,6 +218,7 @@ impl UiRuntime {
         // narrows the layout pass itself to the flagged nodes.
         self.stats.built_nodes = report.built;
         self.stats.rebuilt_nodes = report.updated;
+        self.stats.handlers_replaced = report.handlers_replaced;
         self.stats.new_nodes = self.tree.len().saturating_sub(arena_before);
         self.stats.dropped_nodes = report.dropped;
         self.layout

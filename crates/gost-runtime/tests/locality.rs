@@ -81,8 +81,9 @@ fn a_keystroke_updates_in_place_but_still_rebuilds_layout() {
     assert_eq!(stats.built_nodes, 0, "A1: no node may be constructed");
     assert_eq!(stats.new_nodes, 0, "A1: the arena must not grow");
     assert!(
-        stats.rebuilt_nodes >= 100,
-        "the fields of the whole screen are still written every frame"
+        stats.rebuilt_nodes <= 3,
+        "A2b: only the touched nodes may be written, got {}",
+        stats.rebuilt_nodes
     );
     assert_eq!(
         stats.taffy_rebuilds, 1,

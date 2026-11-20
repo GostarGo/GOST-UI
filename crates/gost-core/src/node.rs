@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use crate::element::{
     ClickAtHandler, ClickHandler, Element, InputHandler, PointerMoveHandler, Role, TextContent,
 };
+use std::rc::Rc;
+
 use crate::geometry::{Point, Rect};
 use crate::path::IconData;
 use crate::style::Style;
@@ -111,6 +113,20 @@ impl std::fmt::Debug for UiNode {
     }
 }
 
+/// Pointer equality for a boxed handler.
+///
+/// `Rc<dyn Fn …>` cannot be compared structurally, and cloning the old value
+/// to "diff" it would cost more than the sync it measures. Identity is enough
+/// here: the only question is whether the description handed us a different
+/// closure object than the node already holds.
+fn handlers_eq<T: ?Sized>(current: &Option<Rc<T>>, next: &Option<Rc<T>>) -> bool {
+    match (current, next) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
     /// Existing nodes whose fields were written in place.
@@ -121,6 +137,13 @@ pub struct SyncReport {
     pub dropped: usize,
     /// Reused nodes whose position among their siblings changed.
     pub moved: usize,
+    /// Nodes that got a *different* closure object this frame.
+    ///
+    /// Tracked separately because every widget `build()` allocates fresh
+    /// handlers: counting them as updates would make `updated` measure
+    /// allocation noise rather than real work, and the locality gate would
+    /// pass or fail for the wrong reason.
+    pub handlers_replaced: usize,
 }
 
 /// Stable identity for a node across frames.
@@ -314,41 +337,65 @@ impl UiTree {
             role,
         } = element;
 
-        {
-            let node = &mut self.nodes[id.0];
+        // Every rebuild allocates fresh closures, so handler identity is
+        // compared by pointer and tracked separately: swapping in an equal
+        // handler must not look like a content change to the counters, or
+        // `rebuilt_nodes` measures allocation noise instead of real work.
+        let handlers_same = handlers_eq(&self.nodes[id.0].on_click, &on_click)
+            && handlers_eq(&self.nodes[id.0].on_click_at, &on_click_at)
+            && handlers_eq(&self.nodes[id.0].on_pointer_move, &on_pointer_move)
+            && handlers_eq(&self.nodes[id.0].on_input, &on_input);
+        if !handlers_same {
+            report.handlers_replaced += 1;
+        }
+
+        let node = &mut self.nodes[id.0];
+        let style_changed = node.style != style;
+        let text_changed = node.text != text;
+        let visual_changed = style_changed
+            || text_changed
+            || node.icon != icon
+            || node.aria_label != aria_label
+            || node.disabled != disabled
+            || node.selected != selected
+            || node.role != role
+            || node.focusable != focusable;
+        if style_changed || text_changed {
+            node.flags.insert(NodeFlags::LAYOUT);
+        }
+        // Visual fields are compared cheaply and any difference marks the node
+        // for a scene rewrite limited to its own primitive range.
+        if visual_changed {
+            node.flags.insert(NodeFlags::PAINT);
+        }
+        if style_changed || text_changed || visual_changed {
             report.updated += 1;
-            let style_changed = node.style != style;
-            let text_changed = node.text != text;
-            if style_changed || text_changed {
-                node.flags.insert(NodeFlags::LAYOUT);
-            }
-            // Visual fields are compared cheaply and any difference marks the
-            // node for a scene rewrite limited to its own primitive range.
-            let paint_changed = style_changed
-                || text_changed
-                || node.icon != icon
-                || node.aria_label != aria_label
-                || node.disabled != disabled
-                || node.selected != selected
-                || node.role != role
-                || node.focusable != focusable;
-            if paint_changed {
-                node.flags.insert(NodeFlags::PAINT);
-            }
+        }
+        if node.key != key {
             node.key = key;
+        }
+        if style_changed {
             node.style = style;
+        }
+        if text_changed {
             node.text = text;
+        }
+        if node.icon != icon {
             node.icon = icon;
+        }
+        if node.aria_label != aria_label {
             node.aria_label = aria_label;
+        }
+        if !handlers_same {
             node.on_click = on_click;
             node.on_click_at = on_click_at;
             node.on_pointer_move = on_pointer_move;
             node.on_input = on_input;
-            node.focusable = focusable;
-            node.disabled = disabled;
-            node.selected = selected;
-            node.role = role;
         }
+        node.focusable = focusable;
+        node.disabled = disabled;
+        node.selected = selected;
+        node.role = role;
 
         self.sync_children(id, children, report);
     }
@@ -565,12 +612,74 @@ mod tests {
             tree.sync(Element::new("root").children(vec![leaf("a", "updated"), leaf("b", "2")]));
         assert_eq!(report.built, 0, "nothing new was described");
         assert_eq!(report.dropped, 0);
-        assert_eq!(report.updated, 3, "root plus both children were written");
+        // Only the node whose text differs counts as written. Counting every
+        // visited node as updated would let the locality gate pass while the
+        // engine still touched the whole tree.
+        assert_eq!(report.updated, 1, "only the changed node is rewritten");
         let after: Vec<NodeId> = tree.iter().map(|node| node.id).collect();
         assert_eq!(before, after, "ids must survive an in-place update");
         assert_eq!(
             tree.get(after[1]).unwrap().text.as_ref().unwrap().text,
             "updated"
+        );
+    }
+
+    #[test]
+    fn identical_sync_reports_no_work() {
+        struct NoText;
+        impl crate::text::TextMeasurer for NoText {
+            fn measure(
+                &self,
+                _text: &str,
+                _style: &crate::style::TextStyle,
+                _max_width: Option<f32>,
+            ) -> crate::text::MeasuredText {
+                crate::text::MeasuredText::default()
+            }
+        }
+
+        let mut tree = tree(vec![leaf("a", "1"), leaf("b", "2")]);
+        let mut engine = crate::layout::LayoutEngine::new();
+        engine
+            .layout(&mut tree, crate::geometry::Size::new(100.0, 100.0), &NoText)
+            .expect("first layout");
+
+        let report = tree.sync(Element::new("root").children(vec![leaf("a", "1"), leaf("b", "2")]));
+        assert_eq!(
+            report,
+            SyncReport::default(),
+            "re-syncing the same description must not report any work"
+        );
+        engine
+            .layout(&mut tree, crate::geometry::Size::new(100.0, 100.0), &NoText)
+            .expect("second layout");
+        // LAYOUT is cleared by the layout pass, not by `sync`, so this asserts
+        // the pair together: an unchanged sync must not re-dirty anything.
+        for node in tree.iter() {
+            assert!(
+                !node.flags.contains(NodeFlags::LAYOUT),
+                "an unchanged sync re-dirtied {:?} for layout",
+                node.tag
+            );
+        }
+    }
+
+    /// A2 target: `PAINT` is set by `sync` and consumed by nothing today,
+    /// because the scene builder still walks the whole tree. When per-node
+    /// primitive ranges land, this must pass and the full `build_scene` call
+    /// in `UiRuntime::prepare` disappears with it.
+    #[test]
+    #[ignore = "A2 (per-node scene ranges): nothing consumes NodeFlags::PAINT yet"]
+    fn unchanged_sync_leaves_no_dirty_flags() {
+        let mut tree = tree(vec![leaf("a", "1"), leaf("b", "2")]);
+        tree.sync(Element::new("root").children(vec![leaf("a", "1"), leaf("b", "2")]));
+        for node in tree.iter_mut() {
+            node.flags.remove(NodeFlags::LAYOUT);
+        }
+        tree.sync(Element::new("root").children(vec![leaf("a", "1"), leaf("b", "2")]));
+        assert!(
+            tree.iter().all(|node| node.flags.is_empty()),
+            "PAINT was set but never consumed"
         );
     }
 

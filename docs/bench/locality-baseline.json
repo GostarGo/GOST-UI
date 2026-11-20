@@ -5,11 +5,14 @@
     "gate_max blocks regressions; target_after_A2 is what the remaining packages",
     "must reach, and the gate gets tightened to it when they land. See docs/PERFORMANCE.md §8."
   ],
-  "measured_on": "2.0.0-alpha.2 + A2a, 2026-11-20, Linux x86_64",
+  "measured_on": "2.0.0-alpha.2 + A2a/A2b-partial, 2026-11-20, Linux x86_64",
   "scenario": {
     "screen": "profile form: header + email TextField + 24 ListRow (125 nodes, 100 primitives)",
     "keystroke_reps": 20,
-    "viewport": [393, 852]
+    "viewport": [
+      393,
+      852
+    ]
   },
   "history": [
     {
@@ -44,11 +47,24 @@
       "measured_leaves": 519,
       "layout_nodes_changed": 5,
       "primitives_painted": 4
+    },
+    {
+      "stage": "A2b (sync counts only real differences; handler churn tracked separately)",
+      "built_nodes": 0,
+      "new_nodes": 0,
+      "dropped_nodes": 0,
+      "rebuilt_nodes": 1,
+      "handlers_replaced": 0,
+      "taffy_rebuilds": 1,
+      "measured_leaves": 519,
+      "layout_nodes_changed": 5,
+      "primitives_painted": 4
     }
   ],
   "measured": {
     "built_nodes": 0,
-    "rebuilt_nodes": 125,
+    "rebuilt_nodes": 1,
+    "handlers_replaced": 0,
     "new_nodes": 0,
     "dropped_nodes": 0,
     "taffy_rebuilds": 1,
@@ -62,7 +78,8 @@
   },
   "gate_max": {
     "built_nodes": 3,
-    "rebuilt_nodes": 140,
+    "rebuilt_nodes": 4,
+    "handlers_replaced": 140,
     "new_nodes": 0,
     "dropped_nodes": 0,
     "taffy_rebuilds": 1,
@@ -73,26 +90,26 @@
     "primitives_painted": 8
   },
   "target_after_A2": {
-    "rebuilt_nodes": 3,
     "taffy_rebuilds": 0,
     "measured_leaves": 8,
     "layout_nodes_written": 12,
     "full_damage": false
   },
   "notes": [
-    "A1 closed built/new/dropped: one keystroke writes fields in place and",
-    "allocates nothing, so those gates are at their final values.",
-    "A2a closed primitives_painted 100 -> 4: the damaged region is now cleared",
-    "and primitives whose bounds miss it are skipped. Side effect that matters",
-    "more than the counter: 'Partial redraw <= 1 ms' became true on the grid",
-    "scene (31.8 ms -> 0.43 ms), where it had been violated by ~30x.",
-    "rebuilt_nodes stays 125 and measured_leaves 519: sync visits every node",
-    "and Taffy re-asks every text leaf, because the layout tree is still",
-    "rebuilt from scratch (taffy_rebuilds = 1). That is the rest of A2, and",
-    "those gates keep slack (140 / 560) so partial progress is not punished.",
+    "What a keystroke costs now: one node's fields differed, four primitives painted,",
+    "nothing allocated. Everything else in this table is waste A2b must remove.",
+    "rebuilt_nodes fell 125 -> 1 by telling 'visited' from 'changed': sync compares",
+    "fields before writing, and handler identity moved to its own counter, because",
+    "every widget build() allocates fresh closures - without that split the counter",
+    "would have reported allocation noise as work and passed for the wrong reason.",
+    "handlers_replaced is 0 here (this form has no click/input handlers). On screens",
+    "with buttons it is expected to be large and irrelevant to performance; the gate",
+    "exists only to catch a redesign that starts counting it as an update.",
+    "Remaining A2b debt, all measurable: taffy_rebuilds 1 (TaffyTree still recreated",
+    "per frame), measured_leaves 519 for 125 nodes, layout_nodes_written 125",
+    "(apply() walks the whole tree).",
     "Known remaining defect, pinned by an ignored test: damage is computed by",
-    "comparing primitive lists positionally, so any update that changes the",
-    "list length (a row gaining a shadow) degrades to Damage::Full. A2 fixes",
-    "it with per-node primitive ranges."
+    "comparing primitive lists positionally, so an update that changes the list",
+    "length (a row gaining a shadow) degrades to Damage::Full."
   ]
 }

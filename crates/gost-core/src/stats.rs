@@ -17,10 +17,17 @@ pub struct FrameStats {
     /// Nodes constructed from a new `Element` this frame. After A1 this is the
     /// headline number: it must approach "only the genuinely new nodes".
     pub built_nodes: usize,
-    /// Existing nodes whose fields were written in place by `UiTree::sync`.
-    /// High `built_nodes` next to a high value here means the tree was
-    /// reconciled without allocating; both near zero means nothing changed.
+    /// Nodes whose fields actually differed and were rewritten. A keystroke
+    /// should touch a handful, never the whole screen — this is the counter
+    /// that separates "sync visited" from "content changed".
     pub rebuilt_nodes: usize,
+    /// Nodes handed a different closure object this frame.
+    ///
+    /// Always high and always harmless-looking: every widget `build()`
+    /// allocates fresh handlers, so this tracks allocation churn, not visible
+    /// work. It is reported so nobody mistakes it for `rebuilt_nodes` or
+    /// quietly folds one into the other.
+    pub handlers_replaced: usize,
     /// Nodes added to the arena this frame.
     pub new_nodes: usize,
     /// Nodes released from the arena this frame.
@@ -52,12 +59,13 @@ impl FrameStats {
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"built_nodes\":{},\"rebuilt_nodes\":{},\"new_nodes\":{},\"dropped_nodes\":{},\
+            "{{\"built_nodes\":{},\"rebuilt_nodes\":{},\"handlers_replaced\":{},\"new_nodes\":{},\"dropped_nodes\":{},\
              \"taffy_rebuilds\":{},\"measured_leaves\":{},\"layout_nodes_written\":{},\
              \"layout_nodes_changed\":{},\"primitives_built\":{},\"primitives_painted\":{},\
              \"full_damage\":{},\"damage_area\":{:.1}}}",
             self.built_nodes,
             self.rebuilt_nodes,
+            self.handlers_replaced,
             self.new_nodes,
             self.dropped_nodes,
             self.taffy_rebuilds,
@@ -75,7 +83,16 @@ impl FrameStats {
 impl fmt::Display for FrameStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "  built_nodes          {}", self.built_nodes)?;
-        writeln!(f, "  rebuilt_nodes        {}", self.rebuilt_nodes)?;
+        writeln!(
+            f,
+            "  rebuilt_nodes        {} (fields that actually differed)",
+            self.rebuilt_nodes
+        )?;
+        writeln!(
+            f,
+            "  handlers_replaced    {} (closure churn, not visible work)",
+            self.handlers_replaced
+        )?;
         writeln!(f, "  new_nodes            {}", self.new_nodes)?;
         writeln!(f, "  dropped_nodes        {}", self.dropped_nodes)?;
         writeln!(
