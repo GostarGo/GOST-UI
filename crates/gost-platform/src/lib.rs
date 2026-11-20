@@ -33,9 +33,73 @@ use winit::window::{Window, WindowId};
 #[cfg(feature = "gpu")]
 use gost_render_gpu::GpuSurface;
 
+/// Which presenter actually owns the window after backend selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresenterKind {
+    Cpu,
+    Gpu,
+}
+
+/// Reported to the app once the window exists. CI smoke tests assert on this to
+/// tell "GPU was requested" apart from "GPU is actually drawing the window".
+#[derive(Clone, Debug)]
+pub struct BackendInfo {
+    pub presenter: PresenterKind,
+    /// wgpu backend name (`metal`, `vulkan`, `dx12`, `gles`) when on GPU.
+    pub backend: Option<String>,
+    pub adapter: Option<String>,
+    /// Windowing backend winit actually opened (`wayland`, `x11/xcb`, ...).
+    pub window_backend: String,
+}
+
+impl BackendInfo {
+    pub fn is_gpu(&self) -> bool {
+        self.presenter == PresenterKind::Gpu
+    }
+
+    fn cpu(window_backend: impl Into<String>) -> Self {
+        Self {
+            presenter: PresenterKind::Cpu,
+            backend: None,
+            adapter: None,
+            window_backend: window_backend.into(),
+        }
+    }
+}
+
+/// Which windowing backend owns this window, as reported by raw-window-handle.
+/// CI asserts on it so the "Wayland" job cannot silently turn into an X11 job:
+/// winit picks Wayland first whenever both sockets exist.
+fn window_backend(window: &Window) -> String {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else {
+        return "unavailable".to_owned();
+    };
+    match handle.as_raw() {
+        RawWindowHandle::Xcb(_) => "x11/xcb",
+        RawWindowHandle::Xlib(_) => "x11/xlib",
+        RawWindowHandle::Wayland(_) => "wayland",
+        RawWindowHandle::Win32(_) => "windows/win32",
+        RawWindowHandle::AppKit(_) => "macos/appkit",
+        RawWindowHandle::UiKit(_) => "ios/uikit",
+        RawWindowHandle::AndroidNdk(_) => "android",
+        _ => "other",
+    }
+    .to_owned()
+}
+
 pub trait PlatformApp {
     fn theme(&self) -> Theme;
     fn view(&self, theme: &Theme, size: Size) -> Element;
+
+    /// Called once after the window exists and the presenter was chosen.
+    fn on_ready(&mut self, _backend: &BackendInfo) {}
+
+    /// Return `true` to close the window cleanly (CI smoke runs use this).
+    fn should_exit(&self) -> bool {
+        false
+    }
+
     fn on_key(&mut self, _key: Key) -> bool {
         false
     }
@@ -111,6 +175,19 @@ pub fn run_android<A: PlatformApp>(
     Ok(())
 }
 
+impl Presenter {
+    /// The backend the window is really being drawn with. CI asserts on this so
+    /// a silent GPU->CPU fallback can never look like a passing GPU run.
+    fn backend_info(&self, window: &Window) -> BackendInfo {
+        let window_backend = window_backend(window);
+        match self {
+            Presenter::Cpu(_) => BackendInfo::cpu(window_backend),
+            #[cfg(feature = "gpu")]
+            Presenter::Gpu(presenter) => presenter.backend_info(window_backend),
+        }
+    }
+}
+
 enum Presenter {
     Cpu(CpuPresenter),
     #[cfg(feature = "gpu")]
@@ -173,6 +250,15 @@ impl GpuPresenter {
         Ok(Self { surface })
     }
 
+    fn backend_info(&self, window_backend: String) -> BackendInfo {
+        BackendInfo {
+            presenter: PresenterKind::Gpu,
+            backend: Some(self.surface.backend_name()),
+            adapter: Some(self.surface.adapter_name().to_owned()),
+            window_backend,
+        }
+    }
+
     fn present(&mut self, runtime: &UiRuntime, logical: Size, target: Size) {
         self.surface.resize(target);
         let scale = if logical.width > 0.0 {
@@ -222,6 +308,7 @@ struct Handler<A: PlatformApp> {
     runtime: UiRuntime,
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
+    backend: Option<BackendInfo>,
     prefer_gpu: bool,
     cursor: (f32, f32),
     pressed: bool,
@@ -321,6 +408,7 @@ impl<A: PlatformApp> Handler<A> {
             runtime,
             window: None,
             presenter: None,
+            backend: None,
             prefer_gpu,
             cursor: (0.0, 0.0),
             pressed: false,
@@ -627,11 +715,14 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
         #[cfg(not(target_os = "android"))]
         window.set_ime_allowed(true);
         let presenter = Handler::<A>::create_presenter(Arc::clone(&window), self.prefer_gpu);
+        let backend = presenter.backend_info(&window);
+        self.backend = Some(backend.clone());
         self.presenter = Some(presenter);
         self.window = Some(window);
         self.next_tick = Instant::now() + Duration::from_secs(1);
         self.last_tick = Instant::now();
         self.render();
+        self.app.on_ready(&backend);
     }
 
     fn window_event(
@@ -766,6 +857,10 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(all(target_os = "android", feature = "game-activity"))]
         self.poll_ime(event_loop.android_app());
+        if self.app.should_exit() {
+            event_loop.exit();
+            return;
+        }
         let now = Instant::now();
         let mut deadline = self.next_tick;
         if self.app.wants_animation() {
