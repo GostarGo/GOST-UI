@@ -41,6 +41,31 @@ impl From<RenderError> for RuntimeError {
     }
 }
 
+/// Per-node interaction state that must survive a rebuild.
+///
+/// It lives beside the tree, not inside `UiNode`, because the fields that
+/// change on hover or scroll must not dirty the fields the scene builder reads
+/// every frame, and because a rebuilt node legitimately keeps its identity
+/// while the description of *what it is* changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NodeState {
+    /// Arena generation this snapshot belongs to.
+    pub generation: u32,
+    pub scroll_x: f32,
+    pub scroll_y: f32,
+    pub hover: bool,
+    pub pressed: bool,
+    /// True while this node owns the pointer between down and up (A4).
+    pub capture: bool,
+}
+
+impl NodeState {
+    #[must_use]
+    pub fn scroll(&self) -> (f32, f32) {
+        (self.scroll_x, self.scroll_y)
+    }
+}
+
 pub struct UiRuntime {
     fonts: Rc<FontRegistry>,
     theme: Theme,
@@ -52,7 +77,10 @@ pub struct UiRuntime {
     scene: Scene,
     previous_scene: Option<Scene>,
     pending_damage: Damage,
-    focus: Option<NodeId>,
+    focus: Option<gost_core::NodeId>,
+    /// Generation of the focused slot; a recycled slot is not the same node.
+    focus_generation: u32,
+    states: Vec<NodeState>,
     stats: gost_core::FrameStats,
 }
 
@@ -76,6 +104,8 @@ impl UiRuntime {
             previous_scene: None,
             pending_damage: Damage::Full,
             focus: None,
+            focus_generation: 0,
+            states: Vec::new(),
             stats: gost_core::FrameStats::default(),
         }
     }
@@ -84,6 +114,54 @@ impl UiRuntime {
     #[must_use]
     pub fn stats(&self) -> gost_core::FrameStats {
         self.stats
+    }
+
+    /// Interaction state of a live node, or `None` for a stale/unknown id.
+    #[must_use]
+    pub fn node_state(&self, id: NodeId) -> Option<NodeState> {
+        let generation = self.tree.generation(id);
+        if !self.tree.is_alive(id) {
+            return None;
+        }
+        self.states
+            .get(id.0)
+            .filter(|state| state.generation == generation)
+            .copied()
+    }
+
+    /// Scroll offset kept for a node across rebuilds.
+    #[must_use]
+    pub fn scroll(&self, id: NodeId) -> Option<(f32, f32)> {
+        self.node_state(id).map(|state| state.scroll())
+    }
+
+    /// Stores a scroll offset; returns false for a stale or unknown node.
+    pub fn set_scroll(&mut self, id: NodeId, x: f32, y: f32) -> bool {
+        if !self.tree.is_alive(id) {
+            return false;
+        }
+        let state = self.touch_state(id);
+        state.scroll_x = x;
+        state.scroll_y = y;
+        true
+    }
+
+    /// Returns the state slot for a live node, resetting it when the slot has
+    /// been recycled for a different node.
+    fn touch_state(&mut self, id: NodeId) -> &mut NodeState {
+        let generation = self.tree.generation(id);
+        if self.states.len() <= id.0 {
+            self.states
+                .resize(self.states.len().max(id.0 + 1), NodeState::default());
+        }
+        let state = &mut self.states[id.0];
+        if state.generation != generation {
+            *state = NodeState {
+                generation,
+                ..NodeState::default()
+            };
+        }
+        state
     }
 
     pub fn viewport(&self) -> Size {
@@ -114,17 +192,34 @@ impl UiRuntime {
         self.scale
     }
 
-    /// Rebuilds tree/layout/scene without painting. Used by GPU presenters.
+    /// Syncs tree/layout/scene without painting. Used by GPU presenters.
     pub fn prepare(&mut self, element: Element) -> Result<(), RuntimeError> {
         let previous = self.previous_scene.take();
-        let previous_nodes = self.tree.len();
         self.stats = gost_core::FrameStats::default();
-        // Today every prepare() replaces the whole tree. A1 turns this into a
-        // keyed sync, after which these counters become the locality proof.
-        self.tree = UiTree::from_element(element);
-        self.stats.built_nodes = self.tree.len();
-        self.stats.new_nodes = self.tree.len();
-        self.stats.dropped_nodes = previous_nodes;
+        let arena_before = self.tree.len();
+        // Ancestors of the focused node, captured before the sync: after it,
+        // a dropped node no longer knows who its parent was, and falling back
+        // up the tree is the only non-arbitrary place to put the focus.
+        let focus_chain: Vec<NodeId> = match self.focus {
+            Some(id) => {
+                let mut chain = Vec::new();
+                let mut current = Some(id);
+                while let Some(node) = current.and_then(|node_id| self.tree.get(node_id)) {
+                    chain.push(node.id);
+                    current = node.parent;
+                }
+                chain
+            }
+            None => Vec::new(),
+        };
+        let focus_generation = self.focus_generation;
+        let report = self.tree.sync(element);
+        // Only a genuinely new subtree has to be laid out from scratch; A2
+        // narrows the layout pass itself to the flagged nodes.
+        self.stats.built_nodes = report.built;
+        self.stats.rebuilt_nodes = report.updated;
+        self.stats.new_nodes = self.tree.len().saturating_sub(arena_before);
+        self.stats.dropped_nodes = report.dropped;
         self.layout
             .layout(&mut self.tree, self.viewport, self.fonts.as_ref())?;
         let counts = self.layout.counts();
@@ -132,13 +227,26 @@ impl UiRuntime {
         self.stats.measured_leaves = counts.measured_leaves;
         self.stats.layout_nodes_written = counts.nodes_written;
         self.stats.layout_nodes_changed = counts.nodes_changed;
-        if let Some(id) = self.focus {
-            let valid = self
-                .tree
-                .get(id)
-                .is_some_and(|node| node.focusable && !node.disabled);
-            if !valid {
-                self.focus = None;
+        if self.focus.is_some() {
+            // Keep focus when the same arena slot still holds the same widget.
+            let still_valid = self.focus.is_some_and(|id| {
+                self.tree.generation(id) == focus_generation
+                    && self
+                        .tree
+                        .get(id)
+                        .is_some_and(|node| node.focusable && !node.disabled)
+            });
+            if !still_valid {
+                // Otherwise walk the captured ancestors inward-out and hand
+                // focus to the nearest one that survived; if none did, focus
+                // is simply lost rather than flung at an unrelated node.
+                let restored = focus_chain.iter().copied().find(|id| {
+                    self.tree
+                        .get(*id)
+                        .is_some_and(|node| node.focusable && !node.disabled)
+                });
+                self.focus = restored;
+                self.focus_generation = restored.map_or(0, |id| self.tree.generation(id));
             }
         }
         self.scene = build_scene(&self.tree, &self.theme);
@@ -321,6 +429,7 @@ impl UiRuntime {
             .is_some_and(|node| node.focusable && !node.disabled)
         {
             self.focus = Some(node_id);
+            self.focus_generation = self.tree.generation(node_id);
             true
         } else {
             false
@@ -430,6 +539,7 @@ impl UiRuntime {
             })
             .unwrap_or(0);
         self.focus = Some(ids[index]);
+        self.focus_generation = self.tree.generation(ids[index]);
         true
     }
 
@@ -456,6 +566,13 @@ impl UiRuntime {
         } else {
             false
         }
+    }
+
+    /// The focused node, if any. `None` right after a frame that invalidated
+    /// the focus, so callers can tell "nothing focused" from "not laid out".
+    #[must_use]
+    pub fn focused(&self) -> Option<NodeId> {
+        self.focus
     }
 
     pub fn focus_rect(&self) -> Option<gost_core::Rect> {

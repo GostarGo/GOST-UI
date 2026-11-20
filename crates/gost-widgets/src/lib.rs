@@ -1728,7 +1728,12 @@ impl Widget for Grid {
 
 pub struct List {
     gap: f32,
-    children: Vec<Box<dyn Widget>>,
+    children: Vec<ListItem>,
+}
+
+struct ListItem {
+    key: Option<u64>,
+    widget: Box<dyn Widget>,
 }
 
 impl List {
@@ -1744,8 +1749,38 @@ impl List {
         self
     }
 
+    /// An unkeyed row: identity falls back to position, so reordering the
+    /// data moves the row's state with it. Prefer [`List::rows`] for anything
+    /// that can be sorted, filtered or paged.
     pub fn child(mut self, child: impl Widget + 'static) -> Self {
-        self.children.push(Box::new(child));
+        self.children.push(ListItem {
+            key: None,
+            widget: Box::new(child),
+        });
+        self
+    }
+
+    /// One row per item, each carrying a stable key.
+    ///
+    /// The key is what lets `UiTree::sync` keep the node — and with it focus,
+    /// scroll and later the caret — when rows move around.
+    pub fn rows<T, K, W>(data: &[T], key: impl Fn(&T) -> K, row: impl Fn(&T) -> W) -> Self
+    where
+        K: Into<gost_core::WidgetKey>,
+        W: Widget + 'static,
+    {
+        let mut list = Self::new();
+        for item in data {
+            list = list.keyed(key(item).into().0, row(item));
+        }
+        list
+    }
+
+    fn keyed(mut self, key: u64, widget: impl Widget + 'static) -> Self {
+        self.children.push(ListItem {
+            key: Some(key),
+            widget: Box::new(widget),
+        });
         self
     }
 }
@@ -1759,8 +1794,12 @@ impl Default for List {
 impl Widget for List {
     fn build(&self, theme: &Theme) -> Element {
         let mut list = Element::new("list").width_full().column().gap(self.gap);
-        for child in &self.children {
-            list = list.child(child.build(theme));
+        for item in &self.children {
+            let element = item.widget.build(theme);
+            list = list.child(match item.key {
+                Some(key) => element.key(key),
+                None => element,
+            });
         }
         list
     }

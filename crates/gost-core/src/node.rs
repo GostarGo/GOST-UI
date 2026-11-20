@@ -74,6 +74,11 @@ impl std::ops::BitOr for NodeFlags {
 #[derive(Clone)]
 pub struct UiNode {
     pub id: NodeId,
+    /// Bumped whenever this arena slot is handed to a different node. Stale
+    /// ids (focus, side-table entries) are detected by comparing it.
+    pub generation: u32,
+    /// False once the node was released by `sync`; the slot may be reused.
+    pub alive: bool,
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
     pub tag: &'static str,
@@ -106,25 +111,110 @@ impl std::fmt::Debug for UiNode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Existing nodes whose fields were written in place.
+    pub updated: usize,
+    /// Nodes constructed from a new `Element`.
+    pub built: usize,
+    /// Nodes released because nothing in the new tree matched them.
+    pub dropped: usize,
+    /// Reused nodes whose position among their siblings changed.
+    pub moved: usize,
+}
+
+/// Stable identity for a node across frames.
+///
+/// Explicit keys are the only way to survive reordering: unkeyed siblings match
+/// positionally, so moving row 3 to position 1 moves its scroll and focus with
+/// it. That is a documented limitation, not a bug to discover in production.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WidgetKey(pub u64);
+
+impl From<u64> for WidgetKey {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+impl From<usize> for WidgetKey {
+    fn from(value: usize) -> Self {
+        Self(value as u64)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UiTree {
     nodes: Vec<UiNode>,
+    /// Released arena slots, reused by `build` so a churning list does not
+    /// grow the arena forever.
+    free: Vec<usize>,
     root: Option<NodeId>,
 }
 
 impl UiTree {
+    /// Builds a tree from scratch. Snapshot and headless callers use this;
+    /// the live frame path is [`UiTree::sync`].
     pub fn from_element(root: Element) -> Self {
-        let mut tree = Self {
-            nodes: Vec::new(),
-            root: None,
-        };
-        let id = tree.push(root, None);
+        let mut tree = Self::default();
+        let mut report = SyncReport::default();
+        let id = tree.build(root, None, &mut report);
+        let _ = report;
         tree.root = Some(id);
         tree
     }
 
-    fn push(&mut self, element: Element, parent: Option<NodeId>) -> NodeId {
-        let id = NodeId(self.nodes.len());
+    /// Reconciles the retained tree with a new `Element` description, keeping
+    /// the `NodeId` of everything that survived.
+    ///
+    /// Matching rules, in order:
+    /// 1. different `tag` or different explicit key on the same slot: the old
+    ///    subtree is dropped and a new one built — a tag change *is* an
+    ///    identity change, which is why `Text` -> `RichText` in place loses
+    ///    focus and scroll;
+    /// 2. explicit keys match across positions, so reordering keeps state;
+    /// 3. unkeyed children match positionally among the remaining unkeyed
+    ///    siblings.
+    pub fn sync(&mut self, element: Element) -> SyncReport {
+        let mut report = SyncReport::default();
+        let reusable = match self.root {
+            Some(root) => self
+                .get(root)
+                .is_some_and(|node| node.tag == element.tag && node.key == element.key),
+            None => false,
+        };
+        if reusable {
+            // unwrap: `reusable` only when root is Some and alive.
+            let root = self.root.expect("root present");
+            self.update(root, element, &mut report);
+        } else {
+            if let Some(root) = self.root.take() {
+                self.free_subtree(root, &mut report);
+            }
+            let id = self.build(element, None, &mut report);
+            self.root = Some(id);
+        }
+        report
+    }
+
+    /// Takes an arena slot, preferring a released one so long-lived apps with
+    /// list churn keep a bounded tree.
+    fn alloc(&mut self) -> NodeId {
+        if let Some(index) = self.free.pop() {
+            self.nodes[index].generation += 1;
+            return NodeId(index);
+        }
+        NodeId(self.nodes.len())
+    }
+
+    fn build(
+        &mut self,
+        element: Element,
+        parent: Option<NodeId>,
+        report: &mut SyncReport,
+    ) -> NodeId {
+        let id = self.alloc();
+        report.built += 1;
         let Element {
             tag,
             classes: _,
@@ -144,17 +234,76 @@ impl UiTree {
             role,
         } = element;
 
-        self.nodes.push(UiNode {
-            id,
-            parent,
-            children: Vec::new(),
-            tag,
+        if id.0 == self.nodes.len() {
+            self.nodes.push(UiNode {
+                id,
+                generation: 0,
+                alive: true,
+                parent,
+                children: Vec::new(),
+                tag,
+                key,
+                style,
+                text,
+                icon,
+                aria_label,
+                rect: Rect::ZERO,
+                on_click,
+                on_click_at,
+                on_pointer_move,
+                on_input,
+                focusable,
+                disabled,
+                selected,
+                role,
+                flags: NodeFlags::LAYOUT | NodeFlags::PAINT,
+            });
+        } else {
+            let slot = &mut self.nodes[id.0];
+            *slot = UiNode {
+                id,
+                generation: slot.generation,
+                alive: true,
+                parent,
+                children: Vec::new(),
+                tag,
+                key,
+                style,
+                text,
+                icon,
+                aria_label,
+                rect: Rect::ZERO,
+                on_click,
+                on_click_at,
+                on_pointer_move,
+                on_input,
+                focusable,
+                disabled,
+                selected,
+                role,
+                flags: NodeFlags::LAYOUT | NodeFlags::PAINT,
+            };
+        }
+
+        let child_ids: Vec<NodeId> = children
+            .into_iter()
+            .map(|child| self.build(child, Some(id), report))
+            .collect();
+        self.nodes[id.0].children = child_ids;
+        id
+    }
+
+    /// Writes a matched node's fields and reconciles its children.
+    fn update(&mut self, id: NodeId, element: Element, report: &mut SyncReport) {
+        let Element {
+            tag: _,
+            classes: _,
             key,
             style,
             text,
             icon,
             aria_label,
-            rect: Rect::ZERO,
+            children,
             on_click,
             on_click_at,
             on_pointer_move,
@@ -163,44 +312,169 @@ impl UiTree {
             disabled,
             selected,
             role,
-            // Every freshly built node has no layout and no scene range yet.
-            flags: NodeFlags::LAYOUT | NodeFlags::PAINT,
-        });
+        } = element;
 
-        let child_ids: Vec<NodeId> = children
-            .into_iter()
-            .map(|child| self.push(child, Some(id)))
-            .collect();
-        self.nodes[id.0].children = child_ids;
-        id
+        {
+            let node = &mut self.nodes[id.0];
+            report.updated += 1;
+            let style_changed = node.style != style;
+            let text_changed = node.text != text;
+            if style_changed || text_changed {
+                node.flags.insert(NodeFlags::LAYOUT);
+            }
+            // Visual fields are compared cheaply and any difference marks the
+            // node for a scene rewrite limited to its own primitive range.
+            let paint_changed = style_changed
+                || text_changed
+                || node.icon != icon
+                || node.aria_label != aria_label
+                || node.disabled != disabled
+                || node.selected != selected
+                || node.role != role
+                || node.focusable != focusable;
+            if paint_changed {
+                node.flags.insert(NodeFlags::PAINT);
+            }
+            node.key = key;
+            node.style = style;
+            node.text = text;
+            node.icon = icon;
+            node.aria_label = aria_label;
+            node.on_click = on_click;
+            node.on_click_at = on_click_at;
+            node.on_pointer_move = on_pointer_move;
+            node.on_input = on_input;
+            node.focusable = focusable;
+            node.disabled = disabled;
+            node.selected = selected;
+            node.role = role;
+        }
+
+        self.sync_children(id, children, report);
+    }
+
+    /// Matches the child list by key, then positionally for unkeyed siblings.
+    fn sync_children(&mut self, parent: NodeId, children: Vec<Element>, report: &mut SyncReport) {
+        let old = self.nodes[parent.0].children.clone();
+
+        let mut by_key: std::collections::HashMap<u64, NodeId> = std::collections::HashMap::new();
+        let mut unkeyed: Vec<NodeId> = Vec::new();
+        for &child in &old {
+            match self.nodes[child.0].key {
+                Some(key) => {
+                    by_key.insert(key, child);
+                }
+                None => unkeyed.push(child),
+            }
+        }
+
+        let mut next: Vec<NodeId> = Vec::with_capacity(children.len());
+        for element in children {
+            // Only an explicit key may match across positions; otherwise the
+            // first still-compatible unkeyed sibling is reused.
+            let candidate = match element.key {
+                Some(key) => by_key.remove(&key),
+                None => unkeyed
+                    .iter()
+                    .position(|candidate| self.nodes[candidate.0].tag == element.tag)
+                    .map(|index| unkeyed.remove(index)),
+            };
+
+            match candidate {
+                Some(found) if self.nodes[found.0].tag == element.tag => {
+                    self.update(found, element, report);
+                    next.push(found);
+                }
+                // Same key but a different widget: identity claims a match,
+                // the tag says otherwise. Drop and rebuild — losing state here
+                // is the documented consequence of reusing a key.
+                Some(found) => {
+                    self.free_subtree(found, report);
+                    next.push(self.build(element, Some(parent), report));
+                }
+                None => next.push(self.build(element, Some(parent), report)),
+            }
+        }
+
+        // `moved` counts slots whose occupant differs from last frame.
+        report.moved += next
+            .iter()
+            .zip(old.iter())
+            .filter(|(current, previous)| current != previous)
+            .count();
+
+        // Unmatched leftovers release their whole subtrees.
+        for child in by_key.values().chain(unkeyed.iter()) {
+            self.free_subtree(*child, report);
+        }
+
+        self.nodes[parent.0].children = next;
+    }
+
+    /// Releases a node and its descendants for slot reuse.
+    fn free_subtree(&mut self, id: NodeId, report: &mut SyncReport) {
+        let children = self.nodes[id.0].children.clone();
+        for child in children {
+            self.free_subtree(child, report);
+        }
+        if self.nodes[id.0].alive {
+            self.nodes[id.0].alive = false;
+            self.nodes[id.0].children.clear();
+            self.nodes[id.0].parent = None;
+            self.free.push(id.0);
+            report.dropped += 1;
+        }
     }
 
     pub fn root(&self) -> Option<NodeId> {
         self.root
     }
 
+    /// Slots in the arena, including released ones. Layout sizes its side
+    /// vectors from this.
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
+    /// Nodes that are part of the live tree.
+    #[must_use]
+    pub fn live_len(&self) -> usize {
+        self.nodes.iter().filter(|node| node.alive).count()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.root.is_none()
+    }
+
+    #[must_use]
+    pub fn is_alive(&self, id: NodeId) -> bool {
+        self.nodes.get(id.0).is_some_and(|node| node.alive)
+    }
+
+    /// Current generation of a slot; 0 when the id is unknown.
+    #[must_use]
+    pub fn generation(&self, id: NodeId) -> u32 {
+        self.nodes
+            .get(id.0)
+            .map(|node| node.generation)
+            .unwrap_or(0)
     }
 
     pub fn get(&self, id: NodeId) -> Option<&UiNode> {
-        self.nodes.get(id.0)
+        self.nodes.get(id.0).filter(|node| node.alive)
     }
 
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut UiNode> {
-        self.nodes.get_mut(id.0)
+        self.nodes.get_mut(id.0).filter(|node| node.alive)
     }
 
+    /// Live nodes, in arena order.
     pub fn iter(&self) -> impl Iterator<Item = &UiNode> {
-        self.nodes.iter()
+        self.nodes.iter().filter(|node| node.alive)
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut UiNode> {
-        self.nodes.iter_mut()
+        self.nodes.iter_mut().filter(|node| node.alive)
     }
 
     /// Finds the top-most interactive node at `point`.
@@ -216,7 +490,7 @@ impl UiTree {
     }
 
     fn hit_test_inner(&self, id: NodeId, point: Point, clip: Rect) -> Option<NodeId> {
-        let node = self.nodes.get(id.0)?;
+        let node = self.get(id)?;
         if !clip.contains(point) || !node.rect.contains(point) {
             return None;
         }
@@ -245,7 +519,7 @@ impl UiTree {
     /// Stable, human-readable layout dump used by snapshot tests and agents.
     pub fn layout_json(&self) -> String {
         let mut out = String::from("{\"nodes\":[");
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.iter().enumerate() {
             if index > 0 {
                 out.push(',');
             }
@@ -257,5 +531,224 @@ impl UiTree {
         }
         out.push_str("]}");
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaf(tag: &'static str, text: &str) -> Element {
+        Element::new(tag).label(text)
+    }
+
+    fn keyed(tag: &'static str, text: &str, key: u64) -> Element {
+        Element::new(tag).label(text).key(key)
+    }
+
+    fn tree(elements: Vec<Element>) -> UiTree {
+        UiTree::from_element(Element::new("root").children(elements))
+    }
+
+    #[test]
+    fn from_element_builds_every_node_once() {
+        let tree = tree(vec![leaf("a", "1"), leaf("b", "2")]);
+        assert_eq!(tree.live_len(), 3);
+        assert_eq!(tree.len(), 3, "no slots are free yet");
+    }
+
+    #[test]
+    fn sync_reuses_nodes_and_allocates_nothing() {
+        let mut tree = tree(vec![leaf("a", "1"), leaf("b", "2")]);
+        let before: Vec<NodeId> = tree.iter().map(|node| node.id).collect();
+        let report =
+            tree.sync(Element::new("root").children(vec![leaf("a", "updated"), leaf("b", "2")]));
+        assert_eq!(report.built, 0, "nothing new was described");
+        assert_eq!(report.dropped, 0);
+        assert_eq!(report.updated, 3, "root plus both children were written");
+        let after: Vec<NodeId> = tree.iter().map(|node| node.id).collect();
+        assert_eq!(before, after, "ids must survive an in-place update");
+        assert_eq!(
+            tree.get(after[1]).unwrap().text.as_ref().unwrap().text,
+            "updated"
+        );
+    }
+
+    #[test]
+    fn unkeyed_children_match_by_position() {
+        let mut tree = tree(vec![leaf("row", "a"), leaf("row", "b")]);
+        tree.sync(Element::new("root").children(vec![leaf("row", "b"), leaf("row", "a")]));
+        let texts: Vec<String> = tree
+            .iter()
+            .filter(|node| node.tag == "row")
+            .map(|node| node.text.as_ref().unwrap().text.clone())
+            .collect();
+        // Positional matching means swapping data keeps the node and swaps its
+        // content — the documented cost of not providing keys.
+        assert_eq!(texts, vec!["b".to_owned(), "a".to_owned()]);
+    }
+
+    #[test]
+    fn keyed_children_follow_the_data_when_reordered() {
+        let mut tree = tree(vec![
+            keyed("row", "first", 1),
+            keyed("row", "second", 2),
+            keyed("row", "third", 3),
+        ]);
+        let ids: Vec<(u64, NodeId)> = tree
+            .iter()
+            .filter(|node| node.tag == "row")
+            .map(|node| (node.key.unwrap(), node.id))
+            .collect();
+        let report = tree.sync(Element::new("root").children(vec![
+            keyed("row", "third", 3),
+            keyed("row", "first", 1),
+            keyed("row", "second", 2),
+        ]));
+        assert_eq!(report.built, 0, "keys must find the existing nodes");
+        assert_eq!(report.dropped, 0);
+        assert_eq!(report.moved, 3, "all three slots changed occupant");
+        let after: Vec<(u64, NodeId)> = tree
+            .iter()
+            .filter(|node| node.tag == "row")
+            .map(|node| (node.key.unwrap(), node.id))
+            .collect();
+        for (key, id) in &ids {
+            assert!(
+                after.contains(&(*key, *id)),
+                "key {key} lost its NodeId after a reorder"
+            );
+        }
+        let order: Vec<u64> = tree
+            .get(tree.root().unwrap())
+            .unwrap()
+            .children
+            .iter()
+            .map(|id| tree.get(*id).unwrap().key.unwrap())
+            .collect();
+        assert_eq!(order, vec![3, 1, 2], "visual order must follow the data");
+    }
+
+    #[test]
+    fn inserting_a_keyed_row_builds_exactly_one_node() {
+        let mut tree = tree(vec![keyed("row", "a", 1), keyed("row", "b", 2)]);
+        let report = tree.sync(Element::new("root").children(vec![
+            keyed("row", "a", 1),
+            keyed("row", "new", 9),
+            keyed("row", "b", 2),
+        ]));
+        assert_eq!(report.built, 1);
+        assert_eq!(report.dropped, 0);
+    }
+
+    #[test]
+    fn removing_a_keyed_row_drops_its_whole_subtree() {
+        let inner = Element::new("row").key(7u64).child(leaf("text", "x"));
+        let mut tree =
+            UiTree::from_element(Element::new("root").child(inner).child(leaf("keep", "k")));
+        let before = tree.live_len();
+        let report = tree.sync(Element::new("root").child(leaf("keep", "k")));
+        assert_eq!(report.dropped, 2, "row plus its child");
+        assert_eq!(tree.live_len(), before - 2);
+    }
+
+    #[test]
+    fn tag_change_is_an_identity_change() {
+        let mut tree = tree(vec![leaf("text", "hello")]);
+        let report = tree.sync(Element::new("root").child(Element::new("richtext").label("hello")));
+        assert_eq!(report.built, 1, "a different tag must not be reused");
+        assert_eq!(report.dropped, 1);
+    }
+
+    #[test]
+    fn root_tag_change_replaces_the_tree() {
+        let mut tree = UiTree::from_element(Element::new("page").child(leaf("a", "1")));
+        let report = tree.sync(Element::new("sheet").child(leaf("a", "1")));
+        assert_eq!(report.dropped, 2, "old root and child");
+        assert_eq!(report.built, 2);
+        assert_eq!(tree.live_len(), 2);
+    }
+
+    #[test]
+    fn released_slots_are_recycled_not_appended() {
+        let mut tree = tree(vec![
+            keyed("row", "1", 1),
+            keyed("row", "2", 2),
+            keyed("row", "3", 3),
+        ]);
+        // Builds happen before the leftovers are freed, so the arena ceiling is
+        // live + the largest simultaneous mismatch, not live itself. What must
+        // hold is that it converges: 50 rounds of churn may not keep growing it.
+        let mut sizes = Vec::new();
+        for round in 0..50u64 {
+            tree.sync(Element::new("root").children(vec![
+                keyed("row", "x", 100 + round),
+                keyed("row", "y", 200 + round),
+            ]));
+            tree.sync(Element::new("root").children(vec![
+                keyed("row", "x", 300 + round),
+                keyed("row", "y", 400 + round),
+                keyed("row", "z", 500 + round),
+            ]));
+            sizes.push(tree.len());
+        }
+        assert_eq!(
+            &sizes[4],
+            sizes.last().unwrap(),
+            "arena still grows after churn: {:?}",
+            &sizes[4..]
+        );
+        assert_eq!(tree.live_len(), 4, "root plus three rows");
+    }
+
+    #[test]
+    fn reused_slot_gets_a_new_generation() {
+        let mut tree = tree(vec![keyed("row", "a", 1)]);
+        let id = tree.get(tree.root().unwrap()).unwrap().children[0];
+        let first = tree.generation(id);
+        // First sync frees the slot; the next one hands it to a different row.
+        tree.sync(Element::new("root").children(vec![keyed("row", "gone", 2)]));
+        tree.sync(Element::new("root").children(vec![keyed("row", "back", 3)]));
+        assert!(tree.is_alive(id), "the freed slot should have been reused");
+        assert_eq!(
+            tree.get(id).unwrap().key,
+            Some(3),
+            "the reused slot now holds a different row"
+        );
+        assert_ne!(
+            first,
+            tree.generation(id),
+            "a recycled slot must be distinguishable from the node it used to hold"
+        );
+    }
+
+    #[test]
+    fn dead_nodes_leave_the_iterator_and_lookups() {
+        let mut tree = tree(vec![keyed("row", "a", 1), leaf("keep", "k")]);
+        let doomed = tree.get(tree.root().unwrap()).unwrap().children[0];
+        tree.sync(Element::new("root").child(leaf("keep", "k")));
+        assert!(!tree.is_alive(doomed));
+        assert!(tree.get(doomed).is_none());
+        assert!(!tree.iter().any(|node| node.id == doomed));
+        assert!(!tree.layout_json().contains("\"row\""));
+    }
+
+    #[test]
+    fn sync_marks_only_changed_nodes() {
+        let mut tree = tree(vec![leaf("a", "1"), leaf("b", "2")]);
+        for node in tree.iter_mut() {
+            node.flags = NodeFlags::NONE;
+        }
+        tree.sync(Element::new("root").children(vec![leaf("a", "changed"), leaf("b", "2")]));
+        let flagged: Vec<&str> = tree
+            .iter()
+            .filter(|node| node.flags.contains(NodeFlags::LAYOUT))
+            .map(|node| node.tag)
+            .collect();
+        assert_eq!(
+            flagged,
+            vec!["a"],
+            "an untouched node must not ask for a layout pass"
+        );
     }
 }

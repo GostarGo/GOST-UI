@@ -99,6 +99,11 @@ cargo test -p gost-runtime --test locality -- --ignored
 ./scripts/ci/locality-check.sh
 
 # Android: NDK обязателен — build-скрипт android-activity компилирует C++ glue.
+#   Без ANDROID_NDK_HOME ошибка звучит как "failed to find tool
+#   aarch64-linux-android-clang++", то есть совсем не про NDK.
+# Feature game-activity/native-activity тоже обязателен: без него android-activity
+#   падает на "Either "game-activity" or "native-activity" must be enabled",
+#   и выглядит это как поломка цели, а не как незакрытый feature.
 export ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/<version>"
 PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
   scripts/cargo.sh check --workspace --target aarch64-linux-android \

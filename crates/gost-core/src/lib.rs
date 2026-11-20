@@ -23,7 +23,7 @@ pub use geometry::{
     Rect, Size,
 };
 pub use layout::{LayoutCounts, LayoutEngine, LayoutError};
-pub use node::{NodeFlags, NodeId, UiNode, UiTree};
+pub use node::{NodeFlags, NodeId, SyncReport, UiNode, UiTree, WidgetKey};
 pub use paint::{Border, Gradient, GradientStop, Paint, Shadow};
 pub use path::{IconData, IconDef, IconShape, IconShapeDef, PathCommand, PathData, ShapeSource};
 pub use stats::FrameStats;

@@ -14,11 +14,12 @@ use std::fmt;
 /// Counters for one frame: build -> layout -> scene -> paint.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameStats {
-    /// Nodes constructed from `Element` this frame (A1: should approach the
-    /// number of genuinely new nodes).
+    /// Nodes constructed from a new `Element` this frame. After A1 this is the
+    /// headline number: it must approach "only the genuinely new nodes".
     pub built_nodes: usize,
-    /// Nodes whose subtree was re-run from a state closure (`Element::region`).
-    /// Always 0 until A3.
+    /// Existing nodes whose fields were written in place by `UiTree::sync`.
+    /// High `built_nodes` next to a high value here means the tree was
+    /// reconciled without allocating; both near zero means nothing changed.
     pub rebuilt_nodes: usize,
     /// Nodes added to the arena this frame.
     pub new_nodes: usize,

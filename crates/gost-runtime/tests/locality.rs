@@ -73,15 +73,26 @@ fn unchanged_frame_paints_nothing() {
 }
 
 #[test]
-fn a_keystroke_rebuilds_the_whole_tree_today() {
-    // Pins the debt, not the goal: after A1 this assertion must be rewritten
-    // to the localized behaviour, and the ignored tests below turned on.
+fn a_keystroke_updates_in_place_but_still_rebuilds_layout() {
+    // A1 is done, A2 is not: the tree is reconciled without allocating, while
+    // the layout engine still throws its Taffy tree away every frame. This
+    // pins the remaining half of the debt.
     let stats = runtime_after(&[1, 2]).stats();
+    assert_eq!(stats.built_nodes, 0, "A1: no node may be constructed");
+    assert_eq!(stats.new_nodes, 0, "A1: the arena must not grow");
     assert!(
-        stats.built_nodes >= 100,
-        "expected the documented full rebuild (>=100 nodes), got {stats}"
+        stats.rebuilt_nodes >= 100,
+        "the fields of the whole screen are still written every frame"
     );
-    assert_eq!(stats.taffy_rebuilds, 1, "layout is rebuilt every frame");
+    assert_eq!(
+        stats.taffy_rebuilds, 1,
+        "A2 still owes the incremental layout"
+    );
+    assert!(
+        stats.measured_leaves > 100,
+        "A2 still re-measures every text leaf: {}",
+        stats.measured_leaves
+    );
 }
 
 #[test]
@@ -110,7 +121,6 @@ fn damage_is_localized_even_though_painting_is_not() {
 
 /// A1: a text change must not rebuild the screen.
 #[test]
-#[ignore = "A1 (reconciliation): enabled when UiTree::sync replaces from_element"]
 fn keystroke_rebuilds_a_handful_of_nodes() {
     let stats = runtime_after(&[1, 2]).stats();
     assert!(
@@ -122,6 +132,10 @@ fn keystroke_rebuilds_a_handful_of_nodes() {
     assert_eq!(stats.new_nodes, 0, "no node should be allocated");
 }
 
+/// A1 kept node identity through a reorder; the behavioral proof lives in
+/// `tests/reconciliation.rs` (keys are required there, so a positional
+/// comparison would pass for the wrong reason here).
+///
 /// A2: layout must not re-derive an untouched screen.
 #[test]
 #[ignore = "A2 (incremental layout): enabled when the Taffy tree persists"]
@@ -153,45 +167,6 @@ fn masked_frame_skips_untouched_primitives() {
         "painted {} of {} primitives under a 5% damage rect; target is <= 20",
         stats.primitives_painted,
         stats.primitives_built
-    );
-}
-
-/// A1: identity must survive reordering — the property everything else here
-/// rests on.
-#[test]
-#[ignore = "A1 (keys): enabled with Element::key/WidgetKey reconciliation"]
-fn reordered_rows_keep_their_node_ids() {
-    let mut runtime = UiRuntime::new(viewport(), Theme::dark());
-    let rows = |shift: usize| {
-        let theme = Theme::dark();
-        let mut list = Column::new().gap(4.0);
-        for index in 0..10 {
-            let label = format!("Группа {}", (index + shift) % 10);
-            list = list.child(ListRow::new(label));
-        }
-        list.build(&theme)
-    };
-    runtime.prepare(rows(0)).expect("first frame");
-    let before: Vec<(u64, gost_core::NodeId)> = runtime
-        .tree()
-        .iter()
-        .filter_map(|node| node.key.map(|key| (key, node.id)))
-        .collect();
-    assert!(
-        before.len() >= 10,
-        "vacuous test: nothing in the tree carries a key, so the comparison \
-         below would compare two empty lists. Keying rows is part of A1 — \
-         until then this test must fail loudly, not pass silently."
-    );
-    runtime.prepare(rows(1)).expect("second frame");
-    let after: Vec<(u64, gost_core::NodeId)> = runtime
-        .tree()
-        .iter()
-        .filter_map(|node| node.key.map(|key| (key, node.id)))
-        .collect();
-    assert_eq!(
-        before, after,
-        "reordering rows must keep NodeIds, otherwise focus and scroll jump"
     );
 }
 

@@ -2,56 +2,78 @@
   "_comment": [
     "Locality baseline for the keystroke scenario in examples/perf --assert-locality.",
     "Counters are deterministic (no timing), so this is safe to gate CI on.",
-    "gate_max blocks regressions today; target_after_A2 is what packages A1/A2",
-    "must reach, and the gate gets tightened to it when they land. See docs/PERFORMANCE.md §7."
+    "gate_max blocks regressions; target_after_A2 is what the remaining packages",
+    "must reach, and the gate gets tightened to it when they land. See docs/PERFORMANCE.md §8."
   ],
-  "measured_on": "2.0.0-alpha.2 + A0, 2026-11-20, Linux x86_64",
+  "measured_on": "2.0.0-alpha.2 + A1, 2026-11-20, Linux x86_64",
   "scenario": {
     "screen": "profile form: header + email TextField + 24 ListRow (125 nodes, 100 primitives)",
     "keystroke_reps": 20,
     "viewport": [393, 852]
   },
+  "history": [
+    {
+      "stage": "A0 (before reconciliation)",
+      "built_nodes": 125,
+      "new_nodes": 125,
+      "dropped_nodes": 125,
+      "rebuilt_nodes": 0,
+      "measured_leaves": 519,
+      "layout_nodes_changed": 125
+    },
+    {
+      "stage": "A1 (UiTree::sync)",
+      "built_nodes": 0,
+      "new_nodes": 0,
+      "dropped_nodes": 0,
+      "rebuilt_nodes": 125,
+      "measured_leaves": 519,
+      "layout_nodes_changed": 5
+    }
+  ],
   "measured": {
-    "built_nodes": 125,
-    "rebuilt_nodes": 0,
-    "new_nodes": 125,
-    "dropped_nodes": 125,
+    "built_nodes": 0,
+    "rebuilt_nodes": 125,
+    "new_nodes": 0,
+    "dropped_nodes": 0,
     "taffy_rebuilds": 1,
     "measured_leaves": 519,
     "layout_nodes_written": 125,
-    "layout_nodes_changed": 125,
+    "layout_nodes_changed": 5,
     "primitives_built": 100,
     "primitives_painted": 100,
     "full_damage": false,
     "damage_area": 18400.0
   },
   "gate_max": {
-    "built_nodes": 140,
-    "rebuilt_nodes": 5,
-    "new_nodes": 140,
-    "dropped_nodes": 140,
+    "built_nodes": 3,
+    "rebuilt_nodes": 140,
+    "new_nodes": 0,
+    "dropped_nodes": 0,
     "taffy_rebuilds": 1,
     "measured_leaves": 560,
     "layout_nodes_written": 140,
-    "layout_nodes_changed": 140,
+    "layout_nodes_changed": 20,
     "primitives_built": 120,
     "primitives_painted": 120
   },
   "target_after_A2": {
-    "built_nodes": 3,
+    "rebuilt_nodes": 3,
+    "taffy_rebuilds": 0,
     "measured_leaves": 8,
     "layout_nodes_written": 12,
     "primitives_painted": 20,
-    "taffy_rebuilds": 0,
     "full_damage": false
   },
   "notes": [
-    "519 measured leaves for 125 nodes: text measurement runs per node and",
-    "again during Taffy's intrinsic-size passes, so it is the loudest single",
-    "number in this table and the cheapest to attack in A2.",
-    "damage is already a rect (5.5% of the viewport), yet primitives_painted",
-    "equals primitives_built: the damage region is computed and then ignored.",
-    "layout_nodes_changed == layout_nodes_written only because a rebuilt node",
-    "starts with a zero rect; after A1 this must collapse to the moved nodes."
+    "A1 closed built/new/dropped: one keystroke now writes fields in place and",
+    "allocates nothing, so those three gates are at their final values.",
+    "rebuilt_nodes is still 125: sync visits every node even when 5 changed.",
+    "That is A2's job (dirty-driven traversal), and its gate has slack so an",
+    "intermediate improvement is not punished before the target is set.",
+    "layout_nodes_changed dropped 125 -> 5: only five rects actually move per",
+    "keystroke, while measured_leaves stays 519 and primitives_painted 100.",
+    "Those three numbers are the whole remaining A2 prize, and they are now",
+    "measured rather than estimated."
   ]
 }

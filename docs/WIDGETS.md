@@ -103,12 +103,18 @@ pub struct Shadow { pub x: f32, pub y: f32, pub blur: f32, pub spread: f32, pub 
 ## 7. Композиция и ключи
 
 ```rust
-List::new(rows)
-    .key(|row| row.id)
-    .row(|row| ListRow::new(row.title).on_click(...))
+// Реальный API (A1): данные, ключ из данных, строка.
+List::rows(&groups, |group| group.id, |group| {
+    ListRow::new(group.title).on_click(select(group.id))
+})
 ```
 
-`key` сохраняет фокус/скролл при перестройке. Без ключа используется позиция.
+- `List::rows` вешает на строку `WidgetKey`, поэтому перестановка/фильтрация
+  `groups` сохраняет фокус и скролл каждой конкретной строки.
+- `List::child(...)` без ключа совпадает по позиции: переставили данные —
+  переехало и состояние. Для anything sort/filter/pagination — только `rows`.
+- Смена виджета на том же месте (другой `tag`) — смена идентичности: состояние
+  теряется, и это правило описано в [ARCHITECTURE](ARCHITECTURE.md) §2.
 
 ## 8. Тема
 

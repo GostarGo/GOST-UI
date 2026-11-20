@@ -31,7 +31,7 @@ pub enum Role {
     Image,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextContent {
     pub text: String,
     pub style: TextStyle,
@@ -122,8 +122,11 @@ impl Element {
         self
     }
 
-    pub fn key(mut self, key: impl Into<u64>) -> Self {
-        self.key = Some(key.into());
+    /// Stable identity across frames. Without it siblings match by position,
+    /// which silently moves scroll and focus when the list is reordered —
+    /// see `UiTree::sync` for the exact rules.
+    pub fn key(mut self, key: impl Into<crate::node::WidgetKey>) -> Self {
+        self.key = Some(key.into().0);
         self
     }
 
