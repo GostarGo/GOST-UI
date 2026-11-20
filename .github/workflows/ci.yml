@@ -3,13 +3,31 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    # Weekly catch of upstream breakage (wgpu/winit/taffy move fast).
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+  # release.yml calls this so a tag cannot publish over a red suite.
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  # Never let a test suite pass by silently skipping the GPU adapter.
+  GOST_REQUIRE_GPU: "1"
 
 jobs:
-  check:
+  # ---------------------------------------------------------------------------
+  # Fast gates: formatting, lints, docs, licenses/advisories, versioning.
+  # ---------------------------------------------------------------------------
+  static:
+    name: Static · fmt/clippy/deny
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.0
@@ -18,14 +36,207 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/version.sh check
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --doc --workspace
+      # Direct binary rather than the docker action: the previous run failed
+      # inside the container with no readable log, which defeats the purpose.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check
 
-  deny:
-    runs-on: ubuntu-latest
+  # ---------------------------------------------------------------------------
+  # Library tests on every desktop OS, including real GPU rendering:
+  # Linux uses Mesa llvmpipe Vulkan, macOS Metal, Windows DX12/Vulkan.
+  # ---------------------------------------------------------------------------
+  test:
+    name: Test · ${{ matrix.os }}
+    needs: static
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Install software Vulkan (llvmpipe)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
+      - run: cargo test --workspace --all-features
+
+  # ---------------------------------------------------------------------------
+  # Real windows on real display servers: windowing, present, DPI, pointer
+  # routing and clean exit — things no unit test can see.
+  # ---------------------------------------------------------------------------
+  smoke-x11:
+    name: Smoke · X11 + xdotool click
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOST_SMOKE_EXPECT_BACKEND: x11
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Install X server, xdotool, software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb x11-utils xdotool libxi6 libxtst6 mesa-vulkan-drivers libvulkan1 \
+            libxkbcommon0 dbus-x11
+      - name: CPU presenter on X11
+        run: xvfb-run -a --server-args="-screen 0 1280x900x24" ./scripts/ci/smoke.sh cpu
+      - name: GPU presenter (Vulkan) on X11
+        run: xvfb-run -a --server-args="-screen 0 1280x900x24" ./scripts/ci/smoke.sh gpu llvmpipe
+      - name: Pointer click reaches the runtime
+        run: |
+          Xvfb :1 -screen 0 1280x900x24 >/tmp/xvfb.log 2>&1 &
+          for _ in $(seq 1 40); do
+            xdpyinfo -display :1 >/dev/null 2>&1 && break
+            sleep 0.25
+          done
+          xdpyinfo -display :1 >/dev/null || { cat /tmp/xvfb.log; exit 1; }
+          DISPLAY=:1 dbus-run-session -- ./scripts/ci/x11-click.sh
+      - name: Dump X server log on failure
+        if: failure()
+        run: cat /tmp/xvfb.log || true
+
+  smoke-wayland:
+    name: Smoke · Wayland (Weston headless)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Weston and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            weston mesa-vulkan-drivers libvulkan1 libxkbcommon0 dbus-x11 \
+            libwayland-client0 libwayland-cursor0
+      - name: CPU presenter on Wayland
+        run: ./scripts/ci/wayland-headless.sh cpu
+      - name: GPU presenter (Vulkan) on Wayland
+        run: ./scripts/ci/wayland-headless.sh gpu
+      - name: Dump compositor log on failure
+        if: failure()
+        run: cat "${XDG_RUNTIME_DIR:-/tmp/gost-wayland-runtime}/weston.log" || true
+
+  smoke-macos:
+    name: Smoke · macOS window (Metal)
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      GOST_SMOKE_EXPECT_BACKEND: appkit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: CPU presenter
+        run: ./scripts/ci/smoke.sh cpu
+      - name: GPU presenter (Metal)
+        run: ./scripts/ci/smoke.sh gpu
+
+  smoke-windows:
+    name: Smoke · Windows window (DX12)
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GOST_SMOKE_EXPECT_BACKEND: win32
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      # Runners have no interactive session, so this proves a window and a
+      # swapchain are created and presented, not that pixels were visible.
+      - name: CPU presenter
+        run: bash ./scripts/ci/smoke.sh cpu
+      - name: GPU presenter (DX12/Vulkan)
+        run: bash ./scripts/ci/smoke.sh gpu
+
+  # ---------------------------------------------------------------------------
+  # Mobile: honest compile gates for the real targets. Running on an emulator
+  # or simulator needs the packaging scaffold — see docs/CI.md "next".
+  # ---------------------------------------------------------------------------
+  android-build:
+    name: Android · ${{ matrix.target }}
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # arm64 device, 32-bit ARM device, x86_64 emulator.
+        target: [aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
-          command: check
-          arguments: --all-features
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Locate the NDK
+        run: |
+          NDK="${ANDROID_NDK_HOME:-}"
+          [[ -n "$NDK" && -d "$NDK" ]] || NDK="${ANDROID_NDK_LATEST_HOME:-}"
+          [[ -n "$NDK" && -d "$NDK" ]] || NDK="$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -1)"
+          test -d "$NDK" || { echo "no NDK on this runner" >&2; exit 1; }
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          # android-activity compiles C++ glue and finds the toolchain through
+          # ANDROID_NDK_HOME; without this the check fails on an otherwise fine
+          # machine with "failed to find tool aarch64-linux-android-clang++".
+          echo "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Check workspace (gpu + gles + game-activity + a11y)
+        run: >
+          cargo check --workspace --target ${{ matrix.target }}
+          --features gost-platform/gpu,gost-platform/gles,gost-platform/game-activity,gost-platform/accessibility
+
+  ios-build:
+    name: iOS · ${{ matrix.target }}
+    needs: static
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-ios, aarch64-apple-ios-sim]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace (Metal backend included)
+        run: >
+          cargo check --workspace --target ${{ matrix.target }}
+          --features gost-platform/gpu
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+
+  # ---------------------------------------------------------------------------
+  # Budget regressions happen silently; measure them on every desktop OS.
+  # ---------------------------------------------------------------------------
+  size-budget:
+    name: Size budget · ${{ matrix.os }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Measure and gate binary size
+        run: bash ./scripts/ci/size-report.sh

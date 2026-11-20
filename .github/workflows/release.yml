@@ -1,0 +1,165 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # A tag must be green everywhere before anything is published.
+  verify:
+    name: Verify · ${{ matrix.os }}
+    uses: ./.github/workflows/ci.yml
+
+  artifacts:
+    name: Build · ${{ matrix.os }}
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: gost-ui-linux-x86_64
+          - os: macos-latest
+            artifact: gost-ui-macos-arm64
+          - os: windows-latest
+            artifact: gost-ui-windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release examples (CPU and GPU)
+        run: |
+          cargo build --release -p gost-platform --features accessibility --example smoke
+          cargo build --release -p gost-platform --features gpu,gles,accessibility --example smoke
+      - name: Package
+        shell: bash
+        run: |
+          staging="dist/${{ matrix.artifact }}"
+          mkdir -p "$staging"
+          ext=""
+          [[ "$RUNNER_OS" == "Windows" ]] && ext=".exe"
+          cp "target/release/examples/smoke$ext" "$staging/gost-smoke$ext"
+          bash ./scripts/ci/size-report.sh | tee "$staging/SIZES.txt"
+          tar -C dist -czf "${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.tar.gz
+
+  android:
+    name: Build · Android (${{ matrix.target }})
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Locate the NDK
+        run: |
+          NDK="${ANDROID_NDK_HOME:-}"
+          [[ -n "$NDK" && -d "$NDK" ]] || NDK="${ANDROID_NDK_LATEST_HOME:-}"
+          [[ -n "$NDK" && -d "$NDK" ]] || NDK="$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -1)"
+          test -d "$NDK" || { echo "no NDK on this runner" >&2; exit 1; }
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+      # Compiled, not packaged: there is no APK scaffold yet (docs/CI.md), so
+      # this publishes libraries the future Android wrapper will link against.
+      - name: Build libs for the target
+        run: >
+          cargo build --release --workspace --target ${{ matrix.target }}
+          --features gost-platform/gpu,gost-platform/gles,gost-platform/accessibility
+      - name: Package
+        run: |
+          staging="dist/gost-ui-android-${{ matrix.target }}"
+          mkdir -p "$staging"
+          find "target/${{ matrix.target }}/release" -maxdepth 1 -name "libgost*.so" -exec cp {} "$staging/" \;
+          tar -C dist -czf "gost-ui-android-${{ matrix.target }}.tar.gz" "gost-ui-android-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gost-ui-android-${{ matrix.target }}
+          path: gost-ui-android-${{ matrix.target }}.tar.gz
+
+  ios:
+    name: Build · iOS (${{ matrix.target }})
+    needs: verify
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-ios, aarch64-apple-ios-sim]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build staticlib for the target
+        run: >
+          cargo rustc --release -p gost-ui --target ${{ matrix.target }}
+          --lib --crate-type staticlib
+          --features gost-platform/gpu
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+      - name: Package
+        run: |
+          staging="dist/gost-ui-ios-${{ matrix.target }}"
+          mkdir -p "$staging"
+          find "target/${{ matrix.target }}/release" -maxdepth 1 -name "libgost_ui.a" -exec cp {} "$staging/" \;
+          tar -C dist -czf "gost-ui-ios-${{ matrix.target }}.tar.gz" "gost-ui-ios-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gost-ui-ios-${{ matrix.target }}
+          path: gost-ui-ios-${{ matrix.target }}.tar.gz
+
+  release:
+    name: Publish GitHub Release
+    needs: [artifacts, android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ./scripts/version.sh check
+          test "$(cat VERSION)" = "$VERSION" || {
+            echo "tag ${GITHUB_REF_NAME} does not match VERSION ($(cat VERSION))" >&2
+            exit 1
+          }
+          sha256sum dist/*/*.tar.gz > dist/SHA256SUMS || true
+          {
+            echo "## GOST UI $VERSION"
+            echo ""
+            echo "Prebuilt smoke binaries and mobile libraries. Sizes are the"
+            echo "budgets from docs/PERFORMANCE.md; see the Size budget jobs."
+            echo ""
+            echo "Docs: docs/CI.md (what CI proves) and docs/CHANGELOG entries."
+          } > notes.md
+          mapfile -a files < <(find dist -name "*.tar.gz")
+          gh release create "$GITHUB_REF_NAME" \
+            --title "GOST UI $VERSION" \
+            --notes-file notes.md \
+            --verify-tag \
+            "${files[@]}" dist/SHA256SUMS
