@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+# GLES is opt-in: it costs size and is only needed on Android/POS hosts.
 gles = ["wgpu/gles"]
 
 [dependencies]
@@ -17,3 +18,15 @@ bytemuck.workspace = true
 wgpu.workspace = true
 pollster = "0.4"
 png.workspace = true
+
+# Backend selection per target (ADR-002). Each backend's vendor deps are
+# target-gated inside wgpu, so a Linux build never compiles Metal/DX12 code.
+# Without this a macOS/iOS build has Vulkan only and silently drops to CPU.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "vision"))'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan"] }

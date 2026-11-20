@@ -34,9 +34,21 @@ taffy = "0.15.1"
 tiny-skia = "0.12.0"
 png = "0.18.1"
 bytemuck = { version = "1", features = ["derive"] }
+# Backends are selected per target in gost-render-gpu/Cargo.toml (ADR-002/ADR-013):
+# this entry only carries the platform-neutral core so Linux builds stay small.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl", "vulkan"] }
-winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"] }
-softbuffer = { version = "0.4.8", default-features = false, features = ["wayland", "wayland-dlopen"] }
+winit = { version = "0.30.13", default-features = false, features = [
+    "rwh_06",
+    "x11",
+    "wayland",
+    "wayland-dlopen",
+] }
+softbuffer = { version = "0.4.8", default-features = false, features = [
+    "x11",
+    "x11-dlopen",
+    "wayland",
+    "wayland-dlopen",
+] }
 
 [profile.release]
 opt-level = 3
