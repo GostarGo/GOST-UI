@@ -62,6 +62,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versioning: [SemVer](ht
 
 ### Added
 
+- `examples/scroll_probe` — сколько стоит одно событие прокрутки, по стадиям.
+  Первый замер: 16.25 мс на 2000 строк (медиана 30 шагов), при этом
+  `measured_leaves = 0` и ни одного созданного узла — дорогой исключительно
+  пересчёт геометрии и перекрас всего содержимого. Числа и план в
+  [PERFORMANCE](docs/PERFORMANCE.md) §8 и [ADR-019](docs/DECISIONS.md).
+### Added
+
 - `crates/gost-runtime/tests/layout_skip.rs` — звукость пропуска: «тёплый»
   layout сравнивается с полным холодным пересчётом по обходу дерева (не по
   индексу арены: `sync` переиспользует слоты, и узел #1 в тёплом дереве —
