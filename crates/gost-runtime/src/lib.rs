@@ -426,7 +426,10 @@ impl UiRuntime {
                     .clone()
                     .or_else(|| node.text.as_ref().map(|text| text.text.clone()))
                     .unwrap_or_default(),
-                rect: node.rect,
+                // Painted, not layout: a screen reader is pointed at pixels,
+                // so reporting an unscrolled rect would make Orca/VoiceOver
+                // announce and activate the wrong row (ADR-019).
+                rect: self.tree.painted_rect(node.id).unwrap_or(node.rect),
                 focusable: node.focusable,
                 focused: focus == Some(node.id),
                 disabled: node.disabled,
@@ -617,11 +620,15 @@ impl UiRuntime {
         self.focus
     }
 
+    /// Where the focus ring must be drawn — in painted space, so a focused
+    /// row inside a scrolled container keeps its ring on screen.
     pub fn focus_rect(&self) -> Option<gost_core::Rect> {
-        self.focus
-            .and_then(|id| self.tree.get(id))
-            .filter(|node| node.focusable && !node.disabled)
-            .map(|node| node.rect)
+        let id = self.focus?;
+        let valid = self
+            .tree
+            .get(id)
+            .is_some_and(|node| node.focusable && !node.disabled);
+        valid.then(|| self.tree.painted_rect(id)).flatten()
     }
 
     pub fn scene(&self) -> &Scene {

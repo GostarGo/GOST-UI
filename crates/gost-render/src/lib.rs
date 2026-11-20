@@ -53,11 +53,15 @@ pub enum Primitive {
 ///
 /// A node can appear more than once (its own primitives, then a decoration the
 /// runtime adds for the same node), so these are keyed by id, not indexed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NodeRange {
     pub id: gost_core::NodeId,
     pub start: usize,
     pub end: usize,
+    /// Viewport this slice was painted inside, in painted coordinates. Damage
+    /// is intersected with it, which is what keeps a scroll step from
+    /// damaging the whole (much larger) content area.
+    pub clip: Option<gost_core::Rect>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -124,10 +128,16 @@ impl Scene {
     pub fn push_for_node(&mut self, primitive: Primitive, id: gost_core::NodeId) {
         let start = self.primitives.len();
         self.primitives.push(primitive);
+        // `clip: None` on purpose: the runtime adds this decoration after the
+        // tree walk and cannot recover which viewport the node was painted in.
+        // A focus ring is therefore always damaged in full, never clipped —
+        // conservative in the safe direction (too much repaint, never a stale
+        // pixel).
         self.node_ranges.push(NodeRange {
             id,
             start,
             end: self.primitives.len(),
+            clip: None,
         });
     }
 
@@ -169,11 +179,11 @@ impl Scene {
                 Some(previous_ranges) => {
                     let now: Vec<&Primitive> = ranges
                         .iter()
-                        .flat_map(|range| &self.primitives[range.clone()])
+                        .flat_map(|range| &self.primitives[range.start..range.end])
                         .collect();
                     let before: Vec<&Primitive> = previous_ranges
                         .iter()
-                        .flat_map(|range| &previous.primitives[range.clone()])
+                        .flat_map(|range| &previous.primitives[range.start..range.end])
                         .collect();
                     now != before
                 }
@@ -183,20 +193,28 @@ impl Scene {
             }
             changed = true;
             for range in ranges {
-                for primitive in &self.primitives[range.clone()] {
-                    let Some(bounds) = primitive.bounds() else {
-                        return Damage::Full;
-                    };
-                    contribute(bounds, &mut damage);
+                for primitive in &self.primitives[range.start..range.end] {
+                    match clip_damage(primitive, range.clip) {
+                        Some(bounds) => contribute(bounds, &mut damage),
+                        // Nothing to contribute: the primitive is scrolled out
+                        // of its viewport. A clip operation is the one case
+                        // that must instead widen the damage, so it is checked
+                        // before treating None as "no area".
+                        None if primitive.bounds().is_none() => return Damage::Full,
+                        None => {}
+                    }
                 }
             }
             if let Some(previous_ranges) = old.get(id) {
                 for range in previous_ranges {
-                    for primitive in &previous.primitives[range.clone()] {
-                        let Some(bounds) = primitive.bounds() else {
-                            return Damage::Full;
-                        };
-                        contribute(bounds, &mut damage);
+                    for primitive in &previous.primitives[range.start..range.end] {
+                        match clip_damage(primitive, range.clip) {
+                            Some(bounds) => contribute(bounds, &mut damage),
+                            None if primitive.bounds().is_none() => {
+                                return Damage::Full;
+                            }
+                            None => {}
+                        }
                     }
                 }
             }
@@ -210,11 +228,14 @@ impl Scene {
             }
             changed = true;
             for range in ranges {
-                for primitive in &previous.primitives[range.clone()] {
-                    let Some(bounds) = primitive.bounds() else {
-                        return Damage::Full;
-                    };
-                    contribute(bounds, &mut damage);
+                for primitive in &previous.primitives[range.start..range.end] {
+                    match clip_damage(primitive, range.clip) {
+                        Some(bounds) => contribute(bounds, &mut damage),
+                        None if primitive.bounds().is_none() => {
+                            return Damage::Full;
+                        }
+                        None => {}
+                    }
                 }
             }
         }
@@ -390,24 +411,66 @@ impl Scene {
                 Primitive::PopClip => Primitive::PopClip,
             })
             .collect();
-        // Ranges survive scaling: the indices are unchanged, only coordinates.
+        // Indices are unchanged by scaling, but the clip rectangles are not:
+        // they are painted-area coordinates and must go through the same
+        // factor as the primitives. Carrying them over unscaled would make
+        // damage on HiDPI too small by the scale factor — the classic lost
+        // units bug that ADR-019 called out.
+        let node_ranges = self
+            .node_ranges
+            .iter()
+            .map(|range| NodeRange {
+                id: range.id,
+                start: range.start,
+                end: range.end,
+                clip: range.clip.map(|clip| {
+                    gost_core::Rect::new(
+                        clip.x * scale,
+                        clip.y * scale,
+                        clip.width * scale,
+                        clip.height * scale,
+                    )
+                }),
+            })
+            .collect();
         Self {
             primitives,
-            node_ranges: self.node_ranges.clone(),
+            node_ranges,
         }
     }
 }
 
-/// Groups a scene's ranges by node id, preserving order.
+/// The region a primitive can affect inside `clip`, or `None` when the
+/// primitive is a clip operation whose reach is not bounded by its own rect.
+fn clip_damage(primitive: &Primitive, clip: Option<gost_core::Rect>) -> Option<gost_core::Rect> {
+    let bounds = primitive.bounds()?;
+    match clip {
+        Some(viewport) => {
+            let inside = bounds.intersect(viewport);
+            // A scrolled-away row intersects the viewport in nothing, but
+            // `intersect` still returns its far-away coordinates with zero
+            // area. Feeding those to `Rect::union` inflates the damage to the
+            // whole content box — which is exactly how a 48 Mpx² "local"
+            // damage happened after the clip plumbing was already correct.
+            if inside.width <= 0.0 || inside.height <= 0.0 {
+                None
+            } else {
+                Some(inside)
+            }
+        }
+        None => Some(bounds),
+    }
+}
+
+/// Groups a scene's ranges by node id, keeping the clip each slice was
+/// painted under.
 fn group_by_node(
     ranges: &[NodeRange],
-) -> std::collections::BTreeMap<gost_core::NodeId, Vec<std::ops::Range<usize>>> {
-    let mut map: std::collections::BTreeMap<gost_core::NodeId, Vec<std::ops::Range<usize>>> =
+) -> std::collections::BTreeMap<gost_core::NodeId, Vec<NodeRange>> {
+    let mut map: std::collections::BTreeMap<gost_core::NodeId, Vec<NodeRange>> =
         std::collections::BTreeMap::new();
     for range in ranges {
-        map.entry(range.id)
-            .or_default()
-            .push(range.start..range.end);
+        map.entry(range.id).or_default().push(*range);
     }
     map
 }
@@ -438,7 +501,15 @@ pub trait Renderer {
 pub fn build_scene(tree: &UiTree, theme: &Theme) -> Scene {
     let mut scene = Scene::default();
     if let Some(root) = tree.root() {
-        walk(tree, root, theme, &mut scene, 1.0);
+        walk(
+            tree,
+            root,
+            theme,
+            &mut scene,
+            1.0,
+            gost_core::Point::ZERO,
+            None,
+        );
     }
     scene
 }
@@ -449,6 +520,8 @@ fn walk(
     theme: &Theme,
     scene: &mut Scene,
     parent_opacity: f32,
+    offset: gost_core::Point,
+    clip: Option<gost_core::Rect>,
 ) {
     let Some(node) = tree.get(id) else {
         return;
@@ -460,10 +533,22 @@ fn walk(
     // Everything pushed from here until the recursion into children belongs to
     // this node; that boundary is what makes damage comparable per node.
     let own_start = scene.primitives.len();
+    // Layout coordinates stay untouched; the picture moves. `shift` is the only
+    // place where scroll is applied to geometry, and hit-testing performs the
+    // inverse of exactly this, so the two cannot drift apart silently.
+    let shift = |rect: gost_core::Rect| {
+        gost_core::Rect::new(
+            rect.x - offset.x,
+            rect.y - offset.y,
+            rect.width,
+            rect.height,
+        )
+    };
+    let rect = shift(node.rect);
 
     for shadow in &node.style.shadows {
         scene.push(Primitive::Shadow {
-            rect: node.rect,
+            rect,
             radius: node.style.radius,
             shadow: *shadow,
             opacity,
@@ -472,7 +557,7 @@ fn walk(
 
     if let Some(background) = &node.style.background {
         scene.push(Primitive::Fill {
-            rect: node.rect,
+            rect,
             radius: node.style.radius,
             paint: background.with_alpha(opacity),
         });
@@ -480,7 +565,7 @@ fn walk(
 
     if let Some(border) = node.style.border {
         scene.push(Primitive::Stroke {
-            rect: node.rect,
+            rect,
             radius: node.style.radius,
             border,
             opacity,
@@ -489,7 +574,7 @@ fn walk(
 
     if node.style.clip {
         scene.push(Primitive::PushClip {
-            rect: node.rect,
+            rect,
             radius: node.style.radius,
         });
     }
@@ -497,7 +582,7 @@ fn walk(
     if let Some(icon) = &node.icon {
         let color = node.style.color.unwrap_or(theme.colors.text);
         scene.push(Primitive::Icon {
-            rect: node.rect,
+            rect,
             data: icon.clone(),
             color,
             opacity,
@@ -510,7 +595,7 @@ fn walk(
             .color
             .or(node.style.color)
             .unwrap_or(theme.colors.text);
-        let text_rect = node.rect.inset(node.style.padding);
+        let text_rect = shift(node.rect.inset(node.style.padding));
         scene.push(Primitive::Text {
             rect: text_rect,
             text: text.text.clone(),
@@ -527,10 +612,20 @@ fn walk(
         id,
         start: own_start,
         end: scene.primitives.len(),
+        clip,
     });
 
+    let child_offset = gost_core::Point::new(offset.x + node.scroll.x, offset.y + node.scroll.y);
+    let child_clip = if node.style.clip {
+        Some(match clip {
+            Some(existing) => existing.intersect(rect),
+            None => rect,
+        })
+    } else {
+        clip
+    };
     for &child in &node.children {
-        walk(tree, child, theme, scene, opacity);
+        walk(tree, child, theme, scene, opacity, child_offset, child_clip);
     }
 
     if node.style.clip {
@@ -542,6 +637,7 @@ fn walk(
             id,
             start,
             end: scene.primitives.len(),
+            clip,
         });
     }
 }

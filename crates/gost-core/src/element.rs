@@ -46,6 +46,14 @@ pub struct Element {
     pub text: Option<TextContent>,
     pub icon: Option<IconData>,
     pub aria_label: Option<String>,
+    /// Paint-time translation applied to this node's descendants.
+    ///
+    /// This is deliberately *not* a style property and not a layout input:
+    /// scrolling must not recompute geometry (see ADR-019 — a scroll step used
+    /// to rewrite thousands of rects because it was modelled as negative
+    /// padding). Layout places children as if `scroll` were zero; the scene
+    /// pass shifts them by `-scroll` and hit-testing follows the same offset.
+    pub scroll: Point,
     pub children: Vec<Element>,
     pub on_click: Option<ClickHandler>,
     pub on_click_at: Option<ClickAtHandler>,
@@ -83,6 +91,7 @@ impl Element {
             text: None,
             icon: None,
             aria_label: None,
+            scroll: Point::ZERO,
             children: Vec::new(),
             on_click: None,
             on_click_at: None,
@@ -151,6 +160,12 @@ impl Element {
 
     pub fn child(mut self, child: impl Into<Element>) -> Self {
         self.children.push(child.into());
+        self
+    }
+
+    /// Sets the paint-time scroll offset of this node's content.
+    pub fn scroll(mut self, x: f32, y: f32) -> Self {
+        self.scroll = Point::new(x, y);
         self
     }
 

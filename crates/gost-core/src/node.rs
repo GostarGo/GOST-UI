@@ -107,6 +107,8 @@ pub struct UiNode {
     pub icon: Option<IconData>,
     pub aria_label: Option<String>,
     pub rect: Rect,
+    /// Paint-time offset for this node's descendants; see `Element::scroll`.
+    pub scroll: Point,
     pub on_click: Option<ClickHandler>,
     pub on_click_at: Option<ClickAtHandler>,
     pub on_pointer_move: Option<PointerMoveHandler>,
@@ -263,6 +265,7 @@ impl UiTree {
             text,
             icon,
             aria_label,
+            scroll,
             children,
             on_click,
             on_click_at,
@@ -288,6 +291,7 @@ impl UiTree {
                 icon,
                 aria_label,
                 rect: Rect::ZERO,
+                scroll,
                 on_click,
                 on_click_at,
                 on_pointer_move,
@@ -313,6 +317,7 @@ impl UiTree {
                 icon,
                 aria_label,
                 rect: Rect::ZERO,
+                scroll,
                 on_click,
                 on_click_at,
                 on_pointer_move,
@@ -359,6 +364,7 @@ impl UiTree {
             text,
             icon,
             aria_label,
+            scroll,
             children,
             on_click,
             on_click_at,
@@ -385,8 +391,12 @@ impl UiTree {
         let node = &mut self.nodes[id.0];
         let style_changed = node.style != style;
         let text_changed = node.text != text;
+        // Compared before `visual_changed`: a scroll step repaints and moves
+        // hit-testing, but it is not a layout input (see `Element::scroll`).
+        let scroll_changed = node.scroll != scroll;
         let visual_changed = style_changed
             || text_changed
+            || scroll_changed
             || node.icon != icon
             || node.aria_label != aria_label
             || node.disabled != disabled
@@ -415,6 +425,9 @@ impl UiTree {
         }
         if node.icon != icon {
             node.icon = icon;
+        }
+        if scroll_changed {
+            node.scroll = scroll;
         }
         if node.aria_label != aria_label {
             node.aria_label = aria_label;
@@ -568,30 +581,68 @@ impl UiTree {
         self.nodes.iter_mut().filter(|node| node.alive)
     }
 
-    /// Finds the top-most interactive node at `point`.
-    pub fn hit_test(&self, point: Point) -> Option<NodeId> {
-        let root = self.root?;
-        let root_rect = Rect::new(
-            0.0,
-            0.0,
-            self.nodes[root.0].rect.width,
-            self.nodes[root.0].rect.height,
-        );
-        self.hit_test_inner(root, point, root_rect)
+    /// Where a node is actually painted: its layout rect minus the scroll of
+    /// every ancestor.
+    ///
+    /// This is the single place that translates layout space into painted
+    /// space. hit-testing, accessibility bounds and the scene pass must all
+    /// agree on it — ADR-019 is precisely about not letting them drift, since
+    /// the visible symptom would be "shows one row, clicks another".
+    #[must_use]
+    pub fn painted_rect(&self, id: NodeId) -> Option<Rect> {
+        let mut rect = self.get(id)?.rect;
+        let mut current = self.get(id)?.parent;
+        while let Some(node) = current.and_then(|parent| self.get(parent)) {
+            rect.x -= node.scroll.x;
+            rect.y -= node.scroll.y;
+            current = node.parent;
+        }
+        Some(rect)
     }
 
-    fn hit_test_inner(&self, id: NodeId, point: Point, clip: Rect) -> Option<NodeId> {
+    /// Finds the top-most interactive node at a *painted* point.
+    ///
+    /// Comparison happens in painted space throughout: the query point is
+    /// never translated into layout coordinates, because a scroll container's
+    /// own clip belongs to the painted space while its children additionally
+    /// shift by the container's own scroll. Mixing the two frames is the bug
+    /// this comment exists to prevent.
+    #[must_use]
+    pub fn hit_test(&self, point: Point) -> Option<NodeId> {
+        let root = self.root?;
+        let root_rect = self.painted_rect(root)?;
+        self.hit_test_inner(root, point, root_rect, Point::ZERO)
+    }
+
+    fn hit_test_inner(
+        &self,
+        id: NodeId,
+        point: Point,
+        clip: Rect,
+        ancestor_scroll: Point,
+    ) -> Option<NodeId> {
         let node = self.get(id)?;
-        if !clip.contains(point) || !node.rect.contains(point) {
+        let painted = Rect::new(
+            node.rect.x - ancestor_scroll.x,
+            node.rect.y - ancestor_scroll.y,
+            node.rect.width,
+            node.rect.height,
+        );
+        if !clip.contains(point) || !painted.contains(point) {
             return None;
         }
+        // This node's scroll applies to its descendants, not to its own frame.
+        let below = Point::new(
+            ancestor_scroll.x + node.scroll.x,
+            ancestor_scroll.y + node.scroll.y,
+        );
         for &child in node.children.iter().rev() {
             let child_clip = if node.style.clip {
-                clip.intersect(node.rect)
+                clip.intersect(painted)
             } else {
                 clip
             };
-            if let Some(hit) = self.hit_test_inner(child, point, child_clip) {
+            if let Some(hit) = self.hit_test_inner(child, point, child_clip, below) {
                 return Some(hit);
             }
         }

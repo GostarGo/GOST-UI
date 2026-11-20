@@ -1634,19 +1634,23 @@ impl Widget for ScrollView {
         if let Some(height) = self.height {
             viewport = viewport.height(height);
         }
+        // Scroll is a paint-time offset on the viewport, not a negative `top`
+        // on the content. The old form made scrolling a layout input, so one
+        // wheel step rewrote every row's rect (ADR-019 measures 16.25 ms per
+        // scroll frame for 2 000 rows because of it).
+        viewport = viewport.scroll(0.0, self.offset);
         if let Some(child) = &self.child {
             let mut content = Element::new("scroll-content")
                 .absolute()
                 .left(0.0)
                 .right(0.0)
-                .top(-self.offset)
+                .top(0.0)
                 .column()
                 .gap(self.gap)
                 .padding(self.padding);
             content = content.child(child.build(theme));
             viewport = viewport.child(content);
         }
-        let _ = theme;
         viewport
     }
 }
