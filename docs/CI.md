@@ -108,7 +108,9 @@ PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
 - GPU-прогон упал на CPU-презентер (`GOST_SMOKE_GPU=1`);
 - `window_backend` не совпал с ожидаемым;
 - клик не дошёл до хендлера (X11);
-- размер CPU > 5,00 MiB или GPU > 8,50 MiB (Linux);
+- размер: CPU base > 5,00 MiB, GPU base > 8,50 MiB, desktop-конфиг
+  (`gpu,gles,decorations`) > 10,00 MiB, сборка со всеми фичами > 12,00 MiB
+  (всё — на Linux; macOS/Windows отчитываются без гейта);
 - `VERSION` не совпадает с тегом;
 - fmt/clippy `-D warnings`, rustdoc, `cargo deny`, licenses/advisories.
 

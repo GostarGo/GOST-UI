@@ -192,7 +192,14 @@ hard-clip маска. На pixmap > 0.8 МП или damage > 50% площади 
 | CPU + decorations | 4,61 MiB (csd был включён всегда) | 5,27 MiB (opt-in) |
 | CPU + accessibility | — | 7,37 MiB |
 | GPU base | не собиралась вне Linux/Wayland | 8,27 MiB |
+| GPU + decorations | — | 8,71 MiB |
 | GPU + accessibility | — | 10,80 MiB |
+| GPU + decorations + accessibility | — | 11,20 MiB |
+
+Дополнительно: `gles` стоит **+0,49 MiB** (8,22 → 8,71 в desktop-конфиге),
+`accessibility` — **+2,5 MiB** и это самый дорогой слой: `atspi` + `zbus`,
+где из переключателей доступен только выбор рантайма (`async-io`/`tokio`),
+то есть обрезки фичами не предусмотрено.
 
 1. `winit`/`softbuffer` были подключены без `x11`: под X11 окно не открывалось
    вообще, хотя таблица платформ в ARCHITECTURE обещала «winit X11/Wayland».
@@ -209,9 +216,13 @@ hard-clip маска. На pixmap > 0.8 МП или damage > 50% площади 
 - GPU-бэкенды выбираются целевой платформой (`metal` для Apple, `dx12+vulkan`
   для Windows, `vulkan`(+opt-in `gles`) для Linux/Android).
 - Декорации становятся opt-in feature `gost-platform/decorations`.
-- Бюджеты размера пересняты по замерам: **CPU ≤ 5,00 MiB, GPU ≤ 8,50 MiB**
-  для базовых сборок; `decorations` и `accessibility` отчитываются отдельно
-  и в gate не входят. Гейт исполняется на Linux; macOS/Windows — отчёт.
+- Бюджеты пересняты по замерам, согласованный общий запас — до 10 MiB:
+  **CPU base ≤ 5,00**, **GPU base ≤ 8,50**, **desktop-конфиг
+  (`gpu,gles,decorations`) ≤ 10,00**. Сборка со `accessibility` в 10 MiB
+  заведомо не укладывается (11,20), поэтому накрывается собственным
+  потолком **12,00** — он не даёт цене доступности расти незаметно, но и не
+  выдаёт «приложение с a11y не проходит бюджет» за регрессию рендера.
+  Гейт исполняется на Linux; macOS/Windows — отчёт.
 
 **Следствия.**
 - + CI перестаёт врать: пропущенный GPU теперь падает (`GOST_REQUIRE_GPU=1`),

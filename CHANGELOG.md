@@ -39,10 +39,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versioning: [SemVer](ht
 
 ### Changed
 
-- Бюджеты размера пересняты по замерам (ADR-015): CPU ≤ 5,00 MiB,
-  GPU ≤ 8,50 MiB для базовых сборок; стоимость `decorations` (+0,44 MiB) и
-  `accessibility` (+2,5 MiB) вынесена в отдельные измеренные строки
-  [PERFORMANCE](docs/PERFORMANCE.md).
+- Бюджеты размера пересняты по замерам (ADR-015): CPU base ≤ 5,00 MiB,
+  GPU base ≤ 8,50 MiB, desktop-конфиг (`gpu,gles,decorations`) ≤ 10,00 MiB,
+  сборка со всеми фичами накрыта потолком 12,00 MiB (замерено 11,20 —
+  `accessibility` стоит +2,5 MiB и не режется фичами). Стоимость
+  `decorations` (+0,44) и `gles` (+0,49) вынесена в отдельные измеренные
+  строки [PERFORMANCE](docs/PERFORMANCE.md); `scripts/ci/size-report.sh`
+  гейтит все четыре конфигурации.
 
 ## [2.0.0-alpha.2] - 2026-11-18
 

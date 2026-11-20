@@ -2,17 +2,27 @@
 # Size budgets from docs/PERFORMANCE.md, measured on the smoke binary because
 # it links the whole stack (platform + runtime + widgets + renderers).
 #
-# Gated: the default CPU build and the default GPU build.
-# Reported, not gated: optional layers (decorations, accessibility). They are
-# real costs a product pays only when it asks for them, so they must stay
-# visible without inflating the base budget.
+# Three budgets are gated, two more are reported as measured deltas:
+#   cpu base                  <= 5.00 MiB
+#   gpu base                  <= 8.50 MiB
+#   gpu + decorations (shipping desktop app) <= 10.00 MiB
+#   accessibility             reported, it is +2.5 MiB of atspi+zbus and no
+#                             feature flag trims it (accesskit_winit only lets
+#                             you pick async-io or tokio as the runtime).
+#
+# Enforcement is Linux-only, where the budgets were measured (ADR-015/ADR-013);
+# macOS/Windows report sizes without gating on invented numbers.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 CARGO="$ROOT/scripts/cargo.sh"
 
-CPU_BUDGET_MIB="${GOST_CPU_BUDGET_MIB:-5.00}"
-GPU_BUDGET_MIB="${GOST_GPU_BUDGET_MIB:-8.50}"
+CPU_BUDGET="${GOST_CPU_BUDGET_MIB:-5.00}"
+GPU_BUDGET="${GOST_GPU_BUDGET_MIB:-8.50}"
+SHIP_BUDGET="${GOST_SHIPPING_BUDGET_MIB:-10.00}"
+# Documented hard ceiling for the all-features build, so a11y growth cannot
+# double unnoticed: measured 11.20 MiB (2026-11-20).
+A11Y_CEILING="${GOST_A11Y_CEILING_MIB:-12.00}"
 
 os="$(uname -s)"
 enforce=no
@@ -24,54 +34,59 @@ case "$os" in
   *) bin="target/release/examples/smoke" ;;
 esac
 
+RESULTS="$(mktemp)"
+trap 'rm -f "$RESULTS"' EXIT
+
 measure() {
-  local label="$1"; shift
-  local feats="$1"
+  local key="$1" label="$2" feats="$3" gate="$4"
   if [[ -z "$feats" ]]; then
     "$CARGO" build --release -p gost-platform --example smoke >/dev/null
   else
     "$CARGO" build --release -p gost-platform --features "$feats" --example smoke >/dev/null
   fi
-  local bytes mib
-  bytes="$(wc -c < "$bin")"
-  mib="$(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1048576 }')"
-  printf '%-24s %6s MiB  %s\n' "$label" "$mib" "$bin"
-  echo "$mib" >> "$MEASURED"
+  local mib
+  mib="$(awk -v b="$(wc -c < "$bin")" 'BEGIN { printf "%.2f", b / 1048576 }')"
+  printf '%-30s %6s MiB  %s\n' "$label" "$mib" "${gate:+budget $gate MiB}"
+  echo "$key=$mib" >> "$RESULTS"
 }
 
-MEASURED="$(mktemp)"
-trap 'rm -f "$MEASURED"' EXIT
 echo "=== size report ($os, enforce=$enforce) ==="
+measure cpu       "cpu base"            ""                                "$CPU_BUDGET"
+measure cpu_deco  "cpu + decorations"   "decorations"                     ""
+measure cpu_a11y  "cpu + accessibility" "accessibility"                   ""
+measure gpu       "gpu base"            "gpu,gles"                        "$GPU_BUDGET"
+measure ship      "gpu shipping config" "gpu,gles,decorations"            "$SHIP_BUDGET"
+measure gpu_a11y  "gpu + all features"  "gpu,gles,decorations,accessibility" "$A11Y_CEILING"
 
-measure "cpu"                  ""
-measure "cpu + decorations"    "decorations"
-measure "cpu + accessibility"  "accessibility"
-measure "gpu"                  "gpu,gles"
-measure "gpu + accessibility"  "gpu,gles,accessibility"
-
-cpu_mib="$(sed -n '1p' "$MEASURED")"
-gpu_mib="$(sed -n '4p' "$MEASURED")"
+get() { sed -n "s/^$1=//p" "$RESULTS" | tail -1; }
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
     echo "### Binary size ($os)"
     echo ""
-    echo "| build | MiB | budget |"
+    echo "| конфигурация | MiB | бюджет |"
     echo "|---|---:|---:|"
-    echo "| cpu | $cpu_mib | $CPU_BUDGET_MIB (gated) |"
-    echo "| gpu | $gpu_mib | $GPU_BUDGET_MIB (gated) |"
-    echo "| decorations / accessibility | $(sed -n '2p;3p' "$MEASURED" | tr '\n' ' ') | measured deltas |"
+    echo "| cpu base | $(get cpu) | $CPU_BUDGET |"
+    echo "| gpu base | $(get gpu) | $GPU_BUDGET |"
+    echo "| gpu + decorations (desktop app) | $(get ship) | $SHIP_BUDGET |"
+    echo "| cpu + decorations | $(get cpu_deco) | — |"
+    echo "| cpu + accessibility | $(get cpu_a11y) | +$(awk -v a="$(get cpu_a11y)" -v b="$(get cpu)" 'BEGIN{printf "%.2f", a-b}') |"
+    echo "| gpu + all features | $(get gpu_a11y) | $A11Y_CEILING |"
+    echo ""
+    [[ "$enforce" == no ]] && echo "_Отчёт без гейта: бюджеты измерены на Linux (ADR-015)._"
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 
 if [[ "$enforce" == yes ]]; then
-  awk -v s="$cpu_mib" -v b="$CPU_BUDGET_MIB" 'BEGIN { exit (s > b) ? 1 : 0 }' || {
-    echo "FAILED: CPU binary ${cpu_mib} MiB exceeds ${CPU_BUDGET_MIB} MiB" >&2
-    exit 1
+  gate() {
+    awk -v s="$2" -v b="$3" 'BEGIN { exit (s > b) ? 1 : 0 }' || {
+      echo "FAILED: $1 is ${2} MiB, exceeds ${3} MiB" >&2
+      exit 1
+    }
   }
-  awk -v s="$gpu_mib" -v b="$GPU_BUDGET_MIB" 'BEGIN { exit (s > b) ? 1 : 0 }' || {
-    echo "FAILED: GPU binary ${gpu_mib} MiB exceeds ${GPU_BUDGET_MIB} MiB" >&2
-    exit 1
-  }
+  gate "cpu base" "$(get cpu)" "$CPU_BUDGET"
+  gate "gpu base" "$(get gpu)" "$GPU_BUDGET"
+  gate "gpu shipping config" "$(get ship)" "$SHIP_BUDGET"
+  gate "gpu + all features" "$(get gpu_a11y)" "$A11Y_CEILING"
 fi
 echo "=== size report ok ==="
