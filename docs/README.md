@@ -16,5 +16,6 @@
 | [MIGRATION](MIGRATION.md) | перенос с 0.5 |
 | [DECISIONS](DECISIONS.md) | ADR |
 | [VERSIONING](VERSIONING.md) | SemVer, changelog, релизы |
+| [CI](CI.md) | что доказывает каждый job, уровни L0–L5, локальный повтор |
 | [AGENT-GUIDE](AGENT-GUIDE.md) | как агенту собирать UI |
 

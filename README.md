@@ -19,10 +19,15 @@ HTML-интерпретатор, accessibility-семантика и runtime с 
 ## Проверки
 
 ```bash
+scripts/ci/verify-local.sh   # статика, тесты, кросс-компиляции, размеры
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
+
+CI дополнительно открывает реальные окна (X11, Wayland, macOS, Windows) и
+собирает под Android/iOS. Что именно доказывает каждый job и чего он не
+доказывает: [docs/CI.md](docs/CI.md).
 
 Документация: [docs/README.md](docs/README.md).
 
