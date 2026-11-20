@@ -57,7 +57,11 @@ pub struct Scene {
 impl Primitive {
     /// Bounding box for damage tracking. `None` means the primitive can
     /// affect arbitrary pixels (clip stack changes).
-    fn bounds(&self) -> Option<Rect> {
+    /// Bounding box for damage tracking. `None` means the primitive can
+    /// affect arbitrary pixels (clip stack changes), so it must never be
+    /// skipped by culling.
+    #[must_use]
+    pub fn bounds(&self) -> Option<Rect> {
         let expand = |rect: Rect, amount: f32| {
             Rect::new(
                 rect.x - amount,

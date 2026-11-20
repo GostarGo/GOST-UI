@@ -5,7 +5,7 @@
     "gate_max blocks regressions; target_after_A2 is what the remaining packages",
     "must reach, and the gate gets tightened to it when they land. See docs/PERFORMANCE.md §8."
   ],
-  "measured_on": "2.0.0-alpha.2 + A1, 2026-11-20, Linux x86_64",
+  "measured_on": "2.0.0-alpha.2 + A2a, 2026-11-20, Linux x86_64",
   "scenario": {
     "screen": "profile form: header + email TextField + 24 ListRow (125 nodes, 100 primitives)",
     "keystroke_reps": 20,
@@ -18,8 +18,10 @@
       "new_nodes": 125,
       "dropped_nodes": 125,
       "rebuilt_nodes": 0,
+      "taffy_rebuilds": 1,
       "measured_leaves": 519,
-      "layout_nodes_changed": 125
+      "layout_nodes_changed": 125,
+      "primitives_painted": 100
     },
     {
       "stage": "A1 (UiTree::sync)",
@@ -27,8 +29,21 @@
       "new_nodes": 0,
       "dropped_nodes": 0,
       "rebuilt_nodes": 125,
+      "taffy_rebuilds": 1,
       "measured_leaves": 519,
-      "layout_nodes_changed": 5
+      "layout_nodes_changed": 5,
+      "primitives_painted": 100
+    },
+    {
+      "stage": "A2a (damage cleared, primitives culled by bounds)",
+      "built_nodes": 0,
+      "new_nodes": 0,
+      "dropped_nodes": 0,
+      "rebuilt_nodes": 125,
+      "taffy_rebuilds": 1,
+      "measured_leaves": 519,
+      "layout_nodes_changed": 5,
+      "primitives_painted": 4
     }
   ],
   "measured": {
@@ -41,7 +56,7 @@
     "layout_nodes_written": 125,
     "layout_nodes_changed": 5,
     "primitives_built": 100,
-    "primitives_painted": 100,
+    "primitives_painted": 4,
     "full_damage": false,
     "damage_area": 18400.0
   },
@@ -55,25 +70,29 @@
     "layout_nodes_written": 140,
     "layout_nodes_changed": 20,
     "primitives_built": 120,
-    "primitives_painted": 120
+    "primitives_painted": 8
   },
   "target_after_A2": {
     "rebuilt_nodes": 3,
     "taffy_rebuilds": 0,
     "measured_leaves": 8,
     "layout_nodes_written": 12,
-    "primitives_painted": 20,
     "full_damage": false
   },
   "notes": [
-    "A1 closed built/new/dropped: one keystroke now writes fields in place and",
-    "allocates nothing, so those three gates are at their final values.",
-    "rebuilt_nodes is still 125: sync visits every node even when 5 changed.",
-    "That is A2's job (dirty-driven traversal), and its gate has slack so an",
-    "intermediate improvement is not punished before the target is set.",
-    "layout_nodes_changed dropped 125 -> 5: only five rects actually move per",
-    "keystroke, while measured_leaves stays 519 and primitives_painted 100.",
-    "Those three numbers are the whole remaining A2 prize, and they are now",
-    "measured rather than estimated."
+    "A1 closed built/new/dropped: one keystroke writes fields in place and",
+    "allocates nothing, so those gates are at their final values.",
+    "A2a closed primitives_painted 100 -> 4: the damaged region is now cleared",
+    "and primitives whose bounds miss it are skipped. Side effect that matters",
+    "more than the counter: 'Partial redraw <= 1 ms' became true on the grid",
+    "scene (31.8 ms -> 0.43 ms), where it had been violated by ~30x.",
+    "rebuilt_nodes stays 125 and measured_leaves 519: sync visits every node",
+    "and Taffy re-asks every text leaf, because the layout tree is still",
+    "rebuilt from scratch (taffy_rebuilds = 1). That is the rest of A2, and",
+    "those gates keep slack (140 / 560) so partial progress is not punished.",
+    "Known remaining defect, pinned by an ignored test: damage is computed by",
+    "comparing primitive lists positionally, so any update that changes the",
+    "list length (a row gaining a shadow) degrades to Damage::Full. A2 fixes",
+    "it with per-node primitive ranges."
   ]
 }

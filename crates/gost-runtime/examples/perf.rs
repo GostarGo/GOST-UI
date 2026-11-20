@@ -12,8 +12,9 @@
 //!
 //! Stages are exactly what the runtime does per frame: `build` (Element ->
 //! retained tree), `layout` (Taffy), `scene` (display list), `paint_cpu`
-//! (tiny-skia full frame) and `paint_masked` (the same scene through a small
-//! damage mask — the cost hover/focus frames pay today).
+//! (tiny-skia full frame), `full_repaint_ms` (a forced Damage::Full) and
+//! `paint_masked_ms` (a real localized update painted through the runtime,
+//! culling included).
 //!
 //! There is no GPU column on purpose: a surface needs a window and an adapter,
 //! which belong to the smoke layer, not to a headless baseline.
@@ -23,14 +24,14 @@ use std::process;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gost_core::{Element, FrameStats, LayoutEngine, Rect, Size, Theme};
+use gost_core::{Element, FrameStats, LayoutEngine, Size, Theme};
 use gost_render::{Renderer, build_scene};
 use gost_render_cpu::CpuRenderer;
 use gost_runtime::UiRuntime;
 use gost_text::FontRegistry;
 use gost_widgets::{Button, Column, ListRow, Row, ScrollView, Text, TextField, Widget};
 
-type SceneBuilder = fn(&Theme) -> Element;
+type SceneBuilder = fn(&Theme, usize) -> Element;
 
 struct Scene {
     name: &'static str,
@@ -73,25 +74,31 @@ const SCENES: &[Scene] = &[
     },
 ];
 
-fn hello(theme: &Theme) -> Element {
+fn hello(theme: &Theme, revision: usize) -> Element {
+    // revision 1 changes one glyph, so the `masked` column for this scene
+    // measures an actual localized repaint instead of a no-op that paints
+    // nothing and looks infinitely fast.
+    let mark = if revision != 0 { "!" } else { "" };
     Column::new()
         .gap(12.0)
         .padding(16.0)
-        .child(Text::new("GOST UI").size(26.0))
+        .child(Text::new(format!("GOST UI{mark}")).size(26.0))
         .child(Text::new("Карточка с кнопкой").size(13.0))
         .child(Button::primary("Ок"))
         .build(theme)
 }
 
-fn demo(theme: &Theme) -> Element {
+fn demo(theme: &Theme, revision: usize) -> Element {
     let mut column = Column::new()
         .gap(8.0)
         .padding(16.0)
         .child(Text::new("Группы").size(26.0))
         .child(Row::new().between().child(Text::new("3 группы")).grow(1.0));
     for index in 0..24 {
+        // revision 1 touches one row only: that is the update being measured.
+        let mark = if revision != 0 && index == 0 { "*" } else { "" };
         column = column.child(
-            ListRow::new(format!("Группа {index:02}"))
+            ListRow::new(format!("Группа {index:02}{mark}"))
                 .subtitle("Ежедневные задачи")
                 .meta(format!("{} мс", 10 + index)),
         );
@@ -100,23 +107,25 @@ fn demo(theme: &Theme) -> Element {
 }
 
 /// 60 rows of text + button: what a hover/animation frame carries.
-fn anim(theme: &Theme) -> Element {
+fn anim(theme: &Theme, revision: usize) -> Element {
     let mut column = Column::new().gap(4.0).padding(12.0);
     for index in 0..60 {
+        let mark = if revision != 0 && index == 0 { "*" } else { "" };
         column = column.child(
             Row::new()
                 .gap(6.0)
-                .child(Text::new(format!("ячейка {index:02}")).size(12.0))
+                .child(Text::new(format!("ячейка {index:02}{mark}")).size(12.0))
                 .child(Button::ghost(format!("{index}"))),
         );
     }
     column.build(theme)
 }
 
-fn grid(theme: &Theme) -> Element {
+fn grid(theme: &Theme, revision: usize) -> Element {
     let mut column = Column::new().gap(2.0).padding(8.0);
     for index in 0..10_000 {
-        column = column.child(Text::new(format!("строка {index:05} — значение")).size(12.0));
+        let mark = if revision != 0 && index == 0 { "*" } else { "" };
+        column = column.child(Text::new(format!("строка {index:05}{mark} — значение")).size(12.0));
     }
     ScrollView::new().grow(1.0).child(column).build(theme)
 }
@@ -127,7 +136,6 @@ struct Sample {
     layout: Vec<f64>,
     scene: Vec<f64>,
     paint: Vec<f64>,
-    masked: Vec<f64>,
 }
 
 fn ms(elapsed: Duration) -> f64 {
@@ -156,14 +164,6 @@ fn rss_kb() -> u64 {
         .unwrap_or(0)
 }
 
-/// A 320x64 band near the top: the region a focus/hover frame damages.
-const DAMAGE_RECT: Rect = Rect {
-    x: 16.0,
-    y: 16.0,
-    width: 320.0,
-    height: 64.0,
-};
-
 fn run(scene: &Scene, fonts: &Rc<FontRegistry>, theme: &Theme) -> Sample {
     let mut sample = Sample::default();
     let mut renderer = CpuRenderer::new(
@@ -174,7 +174,7 @@ fn run(scene: &Scene, fonts: &Rc<FontRegistry>, theme: &Theme) -> Sample {
     let mut engine = LayoutEngine::new();
 
     for _ in 0..scene.reps {
-        let element = (scene.build)(theme);
+        let element = (scene.build)(theme, 0);
 
         let started = Instant::now();
         let mut tree = gost_core::UiTree::from_element(element);
@@ -198,14 +198,6 @@ fn run(scene: &Scene, fonts: &Rc<FontRegistry>, theme: &Theme) -> Sample {
         }
         renderer.end();
         sample.paint.push(ms(started.elapsed()));
-
-        let started = Instant::now();
-        renderer.begin_damage(scene.viewport, DAMAGE_RECT);
-        for primitive in &current.primitives {
-            renderer.draw(primitive);
-        }
-        renderer.end();
-        sample.masked.push(ms(started.elapsed()));
     }
     sample
 }
@@ -256,6 +248,35 @@ fn locality(reps: usize) -> FrameStats {
     last
 }
 
+/// One localized update, measured through the runtime so the numbers include
+/// the decisions the runtime actually makes.
+///
+/// Returns (full repaint ms, masked repaint ms, primitives painted in the
+/// masked frame). The masked column must go through `UiRuntime`: calling the
+/// renderer by hand would report work the framework no longer does, which is
+/// exactly how the old column lied about 31.8 ms.
+fn localized_paint(scene: &Scene, theme: &Theme) -> (f64, f64, usize) {
+    let mut runtime = UiRuntime::new(scene.viewport, theme.clone());
+    runtime
+        .prepare((scene.build)(theme, 0))
+        .expect("base frame");
+    runtime.paint_cpu().expect("base paint");
+
+    // Full repaint: repaint() forces Damage::Full.
+    let started = Instant::now();
+    runtime.repaint().expect("full repaint");
+    let full = ms(started.elapsed());
+
+    // Localized: exactly one leaf differs; only the paint stage is timed.
+    runtime
+        .prepare((scene.build)(theme, 1))
+        .expect("variant frame");
+    let started = Instant::now();
+    runtime.paint_cpu().expect("partial paint");
+    let stats = runtime.stats();
+    (full, ms(started.elapsed()), stats.primitives_painted)
+}
+
 /// End-to-end frame the way the platform loop performs it. The runtime owns
 /// its FontRegistry, which is also why this number exceeds the sum of the
 /// stages: `UiRuntime::new` loads the five embedded Inter faces per instance.
@@ -264,7 +285,7 @@ fn full_frame(scene: &Scene, theme: &Theme) -> f64 {
     let mut timings = Vec::with_capacity(scene.reps);
     for _ in 0..scene.reps {
         let started = Instant::now();
-        if runtime.prepare((scene.build)(theme)).is_err() {
+        if runtime.prepare((scene.build)(theme, 0)).is_err() {
             eprintln!("prepare failed for {}", scene.name);
             process::exit(1);
         }
@@ -284,7 +305,9 @@ struct Report {
     scene: f64,
     paint: f64,
     paint_p95: f64,
-    masked: f64,
+    full_repaint_ms: f64,
+    masked_paint_ms: f64,
+    masked_primitives: usize,
     frame: f64,
     primitives: usize,
     rss_kb: u64,
@@ -342,8 +365,9 @@ fn main() {
             build: template.build,
         };
         let sample = run(&scene, &fonts, &theme);
+        let localized = localized_paint(&scene, &theme);
         let primitives = build_scene(
-            &gost_core::UiTree::from_element((scene.build)(&theme)),
+            &gost_core::UiTree::from_element((scene.build)(&theme, 0)),
             &theme,
         )
         .primitives
@@ -358,7 +382,9 @@ fn main() {
             scene: percentile(&sample.scene, 0.5),
             paint: percentile(&sample.paint, 0.5),
             paint_p95: percentile(&sample.paint, 0.95),
-            masked: percentile(&sample.masked, 0.5),
+            full_repaint_ms: localized.0,
+            masked_paint_ms: localized.1,
+            masked_primitives: localized.2,
             frame: full_frame(&scene, &theme),
             primitives,
             rss_kb: rss_kb(),
@@ -372,7 +398,7 @@ fn main() {
                 print!(",");
             }
             print!(
-                "{{\"name\":\"{}\",\"nodes\":{},\"primitives\":{},\"reps\":{},\"build_ms\":{:.3},\"build_p95_ms\":{:.3},\"layout_ms\":{:.3},\"scene_ms\":{:.3},\"paint_cpu_ms\":{:.3},\"paint_cpu_p95_ms\":{:.3},\"paint_masked_ms\":{:.3},\"frame_ms\":{:.3},\"rss_kb\":{}}}",
+                "{{\"name\":\"{}\",\"nodes\":{},\"primitives\":{},\"reps\":{},\"build_ms\":{:.3},\"build_p95_ms\":{:.3},\"layout_ms\":{:.3},\"scene_ms\":{:.3},\"paint_cpu_ms\":{:.3},\"paint_cpu_p95_ms\":{:.3},\"full_repaint_ms\":{:.3},\"paint_masked_ms\":{:.3},\"masked_primitives\":{},\"culled_primitives\":{},\"frame_ms\":{:.3},\"rss_kb\":{}}}",
                 report.name,
                 report.nodes,
                 report.primitives,
@@ -383,7 +409,10 @@ fn main() {
                 report.scene,
                 report.paint,
                 report.paint_p95,
-                report.masked,
+                report.full_repaint_ms,
+                report.masked_paint_ms,
+                report.masked_primitives,
+                report.primitives.saturating_sub(report.masked_primitives),
                 report.frame,
                 report.rss_kb
             );
@@ -393,12 +422,22 @@ fn main() {
     }
 
     println!(
-        "{:<6} {:>7} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
-        "scene", "nodes", "prims", "build", "bld95", "layout", "scene", "paint", "mask", "frame"
+        "{:<6} {:>7} {:>6} {:>8} {:>8} {:>8} {:>8} {:>9} {:>9} {:>6} {:>8}",
+        "scene",
+        "nodes",
+        "prims",
+        "build",
+        "bld95",
+        "layout",
+        "scene",
+        "full",
+        "masked",
+        "culled",
+        "frame"
     );
     for report in &reports {
         println!(
-            "{:<6} {:>7} {:>6} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3}",
+            "{:<6} {:>7} {:>6} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>9.3} {:>9.3} {:>6} {:>8.3}",
             report.name,
             report.nodes,
             report.primitives,
@@ -406,21 +445,25 @@ fn main() {
             report.build_p95,
             report.layout,
             report.scene,
-            report.paint,
-            report.masked,
+            report.full_repaint_ms,
+            report.masked_paint_ms,
+            report.primitives.saturating_sub(report.masked_primitives),
             report.frame,
         );
     }
     let rss = reports.last().map(|report| report.rss_kb).unwrap_or(0);
     println!(
-        "\nмс, медиана (bld95/paint95 — p95); frame = prepare + paint_cpu целиком; \
-         mask = repaint сцены под маской {}x{}; RSS {} kB.",
-        DAMAGE_RECT.width as u32,
-        DAMAGE_RECT.height as u32,
+        "\nмс, медиана (bld95 — p95).\n\
+         full   = принудительный полный repaint (UiRuntime::repaint, Damage::Full);\n\
+         masked = реальный локализованный update: изменён один лист, damage посчитан,\n\
+                  засечен только paint_cpu — то есть вместе с отбраковкой по bounds;\n\
+         culled = сколько примитивов не попали в redraw;\n\
+         frame  = prepare + paint_cpu целиком;\n\
+         RSS: {}.",
         if rss == 0 {
             "недоступен на этой ОС".to_owned()
         } else {
-            format!("{rss}")
+            format!("{rss} kB")
         }
     );
 }

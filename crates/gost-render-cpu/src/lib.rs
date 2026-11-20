@@ -376,9 +376,38 @@ impl CpuRenderer {
             tiny_skia::Mask::new(self.pixmap.width(), self.pixmap.height()).expect("damage mask");
         // Hard edge: antialiased clip edges double-blend at the boundary.
         mask.fill_path(&path, FillRule::Winding, false, Transform::identity());
+        // The mask alone only protects the pixels outside the damage; it does
+        // not make the pixels inside it correct. Anything that moved away,
+        // shrank or lost a shadow would otherwise survive as a ghost, and the
+        // redrawn primitives would composite on top of the stale ones. So the
+        // region is cleared here, exactly like `begin()` clears the frame.
+        self.clear_pixels(rect);
         self.clips.push(ClipRegion { rect, mask });
         self.damage_active = true;
         true
+    }
+
+    /// Zeroes the pixels inside `rect`. Cheaper than a full `fill()` and the
+    /// only way a damaged region can be redrawn from a clean slate.
+    ///
+    /// Operates on the raw RGBA8 buffer: all four channels zero is exactly
+    /// premultiplied transparent, which is what `begin()` clears to.
+    fn clear_pixels(&mut self, rect: gost_core::Rect) {
+        let width = self.pixmap.width() as usize;
+        let height = self.pixmap.height() as usize;
+        let left = (rect.x.max(0.0) as usize).min(width);
+        let right = (rect.right().max(0.0) as usize).min(width);
+        let top = (rect.y.max(0.0) as usize).min(height);
+        let bottom = (rect.bottom().max(0.0) as usize).min(height);
+        if left >= right || top >= bottom {
+            return;
+        }
+        let data = self.pixmap.data_mut();
+        let stride = width * 4;
+        for y in top..bottom {
+            let row = &mut data[y * stride + left * 4..y * stride + right * 4];
+            row.fill(0);
+        }
     }
 }
 

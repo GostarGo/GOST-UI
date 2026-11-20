@@ -96,10 +96,10 @@ fn a_keystroke_updates_in_place_but_still_rebuilds_layout() {
 }
 
 #[test]
-fn damage_is_localized_even_though_painting_is_not() {
-    // The damage computation already found a small region; the renderer then
-    // ignored it and drew everything. A2 closes exactly this gap, so both
-    // halves are asserted here to make the gap visible in a failure message.
+fn damage_and_painting_agree() {
+    // Used to be a contradiction: a small damage rect with every primitive
+    // painted anyway. Both halves are asserted together so the two can never
+    // silently drift apart again.
     let runtime = runtime_after(&[1, 2]);
     let stats = runtime.stats();
     let viewport_area = FrameStats::viewport_damage_area(viewport());
@@ -109,9 +109,10 @@ fn damage_is_localized_even_though_painting_is_not() {
         stats.damage_area,
         viewport_area
     );
-    assert_eq!(
-        stats.primitives_painted, stats.primitives_built,
-        "painting is expected to be unlocalized today; when this fails, A2 landed"
+    assert!(
+        stats.primitives_painted as f32 * 6.0 <= stats.primitives_built as f32,
+        "damage is 5% of the screen but painting covered {:.0}% of primitives",
+        100.0 * stats.primitives_painted as f32 / stats.primitives_built.max(1) as f32
     );
 }
 
@@ -157,14 +158,19 @@ fn keystroke_remeasures_only_the_changed_field() {
     );
 }
 
-/// A2: the damage rect must be honored by the renderer.
+/// A2 (part 1): the damage rect must be honored by the renderer.
 #[test]
-#[ignore = "A2 (primitive culling): enabled when paint respects damage"]
 fn masked_frame_skips_untouched_primitives() {
     let stats = runtime_after(&[1, 2]).stats();
     assert!(
         stats.primitives_painted <= 20,
         "painted {} of {} primitives under a 5% damage rect; target is <= 20",
+        stats.primitives_painted,
+        stats.primitives_built
+    );
+    assert!(
+        stats.primitives_painted < stats.primitives_built,
+        "culling is not happening at all: {} == {}",
         stats.primitives_painted,
         stats.primitives_built
     );

@@ -91,6 +91,18 @@ impl Rect {
             && point.y <= self.bottom()
     }
 
+    /// Whether the two rectangles share any area.
+    ///
+    /// Touching edges do not count: a primitive that merely ends where the
+    /// damage begins paints nothing inside it and must be skipped.
+    #[must_use]
+    pub fn intersects(self, other: Self) -> bool {
+        self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+
     pub fn intersect(self, other: Self) -> Self {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);

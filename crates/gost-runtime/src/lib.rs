@@ -299,41 +299,52 @@ impl UiRuntime {
             None
         };
         let scene = scaled_scene.as_ref().unwrap_or(&self.scene);
-        match damage {
-            Damage::Rect(rect) => {
-                // A full-size clip mask is only cheaper on small phone pixmaps.
-                // Large windows (iPad/desktop/4K) stay on full repaint.
-                let pixels = physical.width * physical.height;
-                let damage_area = (rect.width + 16.0) * (rect.height + 16.0);
-                if pixels > 800_000.0 || damage_area > pixels * 0.5 {
-                    self.renderer.begin(physical);
-                    for primitive in &scene.primitives {
-                        self.renderer.draw(primitive);
-                    }
-                    self.renderer.end();
-                    // No culling yet: the whole scene goes to the renderer
-                    // whichever way we get here. A2 makes this a real count.
-                    self.stats.primitives_painted = scene.primitives.len();
-                    self.previous_scene = Some(self.scene.clone());
-                    return Ok(());
-                }
-                // Keep antialiased edges/shadows away from the clip boundary.
-                let margin = 8.0;
-                let rect = gost_core::Rect::new(
-                    (rect.x - margin) * self.scale,
-                    (rect.y - margin) * self.scale,
-                    (rect.width + margin * 2.0) * self.scale,
-                    (rect.height + margin * 2.0) * self.scale,
-                );
-                self.renderer.begin_damage(physical, rect);
-            }
-            _ => self.renderer.begin(physical),
+        // Antialiased edges and shadow falloff live just outside the reported
+        // damage rect, so the mask gets a margin. Culling must use the same
+        // expanded region or the frame loses a seam that the mask kept.
+        const MARGIN: f32 = 8.0;
+        let clip_rect = match damage {
+            Damage::Rect(rect) => gost_core::Rect::new(
+                (rect.x - MARGIN) * self.scale,
+                (rect.y - MARGIN) * self.scale,
+                (rect.width + MARGIN * 2.0) * self.scale,
+                (rect.height + MARGIN * 2.0) * self.scale,
+            ),
+            _ => gost_core::Rect::new(0.0, 0.0, physical.width, physical.height),
         };
-        let mut painted = 0usize;
-        for primitive in &scene.primitives {
-            self.renderer.draw(primitive);
-            painted += 1;
+        let large_target = physical.width * physical.height > 800_000.0;
+        let damage_is_most_of_screen = match damage {
+            Damage::Rect(rect) => {
+                (rect.width + MARGIN * 2.0) * (rect.height + MARGIN * 2.0)
+                    > physical.width * physical.height * 0.5
+            }
+            Damage::Full => true,
+            Damage::None => false,
+        };
+
+        // A mask the size of the window costs more than it saves, so big
+        // targets get a plain clear-and-repaint — but primitives outside the
+        // damage are still skipped, which is the part that actually removes
+        // work rather than hiding it.
+        if damage_is_most_of_screen && large_target {
+            self.renderer.begin(physical);
+            let painted = draw_scene(&mut self.renderer, scene, None);
+            self.renderer.end();
+            self.stats.primitives_painted = painted;
+            self.previous_scene = Some(self.scene.clone());
+            return Ok(());
         }
+
+        let cull = match damage {
+            Damage::Rect(_) => Some(clip_rect),
+            Damage::Full | Damage::None => None,
+        };
+        if cull.is_some() {
+            self.renderer.begin_damage(physical, clip_rect);
+        } else {
+            self.renderer.begin(physical);
+        }
+        let painted = draw_scene(&mut self.renderer, scene, cull);
         self.renderer.end();
         self.stats.primitives_painted = painted;
         self.previous_scene = Some(self.scene.clone());
@@ -590,6 +601,27 @@ impl UiRuntime {
     pub fn rgba(&self) -> &[u8] {
         self.renderer.pixmap().data()
     }
+}
+
+/// Draws the scene, optionally skipping primitives that cannot touch `clip`.
+/// Returns how many were actually handed to the renderer.
+///
+/// A primitive without bounds (a clip push/pop) is never skipped: it paints no
+/// pixels itself, and dropping it would corrupt the clip stack for everything
+/// that follows.
+fn draw_scene(renderer: &mut CpuRenderer, scene: &Scene, clip: Option<gost_core::Rect>) -> usize {
+    let mut painted = 0usize;
+    for primitive in &scene.primitives {
+        if let Some(rect) = clip
+            && let Some(bounds) = primitive.bounds()
+            && !bounds.intersects(rect)
+        {
+            continue;
+        }
+        renderer.draw(primitive);
+        painted += 1;
+    }
+    painted
 }
 
 #[derive(Clone, Debug)]
