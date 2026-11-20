@@ -125,7 +125,7 @@ PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
 | POS / DRM / fbdev | бэкенд не реализован | self-hosted раннер с железом |
 | Web/wasm | `gost-platform-web` не создан | джоб `wasm32-unknown-unknown` + headless-браузер |
 | a11y e2e (L5) | AccessKit-дерево строится, но AT-клиент не подключается | AT-SPI тест на Linux-раннере |
-| frame time / RSS | нет `examples/perf` с машинно-читаемым выводом | замеры + baseline-артефакты |
+| frame time / RSS | харнес есть (`examples/perf`, baseline в `docs/bench/`), гейта нет | несколько прогонов `perf --json` как артефакт, потом медиана и порог (§6–7 PERFORMANCE.md) |
 
 Именно этот список превращает L0/L1/L2 в «работает». Он идёт следующим шагом
 по общему плану ([ROADMAP](ROADMAP.md)).

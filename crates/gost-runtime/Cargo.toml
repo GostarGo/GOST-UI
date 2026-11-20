@@ -10,3 +10,6 @@ gost-core.workspace = true
 gost-text.workspace = true
 gost-render.workspace = true
 gost-render-cpu.workspace = true
+
+[dev-dependencies]
+gost-widgets.workspace = true

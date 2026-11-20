@@ -1032,6 +1032,7 @@ dependencies = [
  "gost-render",
  "gost-render-cpu",
  "gost-text",
+ "gost-widgets",
 ]
 
 [[package]]
