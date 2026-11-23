@@ -14,6 +14,37 @@ use wgpu::{
 
 use crate::{GpuContext, GpuError, GpuRenderer};
 
+/// Chooses how the swapchain paces presentation.
+///
+/// Not an aesthetic choice about tearing: `Fifo` (and `AutoVsync`, which
+/// resolves to it on many drivers) blocks inside `get_current_texture` until
+/// the compositor schedules the next v-blank. Measured on this machine: with
+/// `Mailbox` the windowed smoke presents four frames in 1.2 s; with `Fifo` it
+/// never finishes even one, having used 0.26 s of CPU in a minute — the event
+/// loop is parked in the driver, so *input stops too*. The trigger is not a
+/// dead GPU but an unattended desktop: blanked/DPMS or fully occluded windows
+/// simply stop scheduling frames, and an app that waits on them is
+/// indistinguishable from one that crashed.
+///
+/// So the rule is: never pick a mode that can block when one that cannot is
+/// available. `Mailbox` presents as soon as it can and drops excess frames —
+/// for an on-demand UI that is strictly better than sleeping until v-blank.
+/// `Immediate` is deliberately not chosen: it is unsupported on these caps and,
+/// where it exists, it tears.
+fn choose_present_mode(supported: &[PresentMode]) -> PresentMode {
+    if supported.contains(&PresentMode::Mailbox) {
+        PresentMode::Mailbox
+    } else if supported.contains(&PresentMode::AutoVsync) {
+        PresentMode::AutoVsync
+    } else if supported.contains(&PresentMode::Fifo) {
+        // The fallback that can block is still better than no presentation;
+        // `desired_maximum_frame_latency` keeps the stall to a frame or two.
+        PresentMode::Fifo
+    } else {
+        supported.first().copied().unwrap_or(PresentMode::AutoVsync)
+    }
+}
+
 pub struct GpuSurface {
     _instance: Instance,
     surface: Surface<'static>,
@@ -65,7 +96,7 @@ impl GpuSurface {
             color_space: SurfaceColorSpace::Auto,
             width,
             height,
-            present_mode: PresentMode::AutoVsync,
+            present_mode: choose_present_mode(&caps.present_modes),
             desired_maximum_frame_latency: 2,
             alpha_mode: caps
                 .alpha_modes
@@ -145,5 +176,40 @@ impl GpuSurface {
     /// Name of the active wgpu backend (lower-case, e.g. `vulkan`, `metal`).
     pub fn backend_name(&self) -> String {
         format!("{:?}", self.context.backend).to_lowercase()
+    }
+}
+
+#[cfg(test)]
+mod present_mode_tests {
+    use super::choose_present_mode;
+    use wgpu::PresentMode;
+
+    #[test]
+    fn mailbox_is_preferred_even_when_fifo_is_offered_first() {
+        // Order of the driver's list must not decide this: Fifo was first on
+        // the adapter that motivated the rule.
+        assert_eq!(
+            choose_present_mode(&[PresentMode::Fifo, PresentMode::Mailbox]),
+            PresentMode::Mailbox
+        );
+    }
+
+    #[test]
+    fn fifo_is_the_last_resort_not_a_default() {
+        assert_eq!(
+            choose_present_mode(&[PresentMode::Fifo, PresentMode::Immediate]),
+            PresentMode::Fifo,
+            "with no non-blocking option, still pick the pacing mode"
+        );
+        assert_eq!(
+            choose_present_mode(&[PresentMode::Immediate]),
+            PresentMode::Immediate
+        );
+    }
+
+    #[test]
+    fn empty_capability_list_does_not_panic() {
+        // Degenerate caps happen on surfaces that are not yet usable.
+        assert_eq!(choose_present_mode(&[]), PresentMode::AutoVsync);
     }
 }
