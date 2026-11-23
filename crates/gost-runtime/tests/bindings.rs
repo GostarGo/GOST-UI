@@ -1,0 +1,306 @@
+//! A3 acceptance: a state change must cost one subtree, not one screen.
+//!
+//! The claim under test is specific and falsifiable: `apply_regions` re-runs
+//! exactly the regions whose state changed, and everything else keeps its
+//! identity, focus and scroll. If these numbers drift, `FrameStats` says so —
+//! that is the whole reason the counters were built in A0.
+
+use gost_core::{Element, Size, Theme};
+use gost_runtime::{State, UiRuntime};
+use gost_widgets::{Button, Column, ListRow, Text, Widget};
+
+fn viewport() -> Size {
+    Size::new(393.0, 852.0)
+}
+
+fn plain_screen(rows: usize) -> Element {
+    let theme = Theme::dark();
+    let mut column = Column::new().gap(8.0).padding(16.0);
+    for index in 0..rows {
+        column = column.child(ListRow::new(format!("Строка {index:02}")));
+    }
+    column.build(&theme)
+}
+
+#[test]
+fn a_state_change_re_describes_only_its_region() {
+    let counter = State::new(0usize);
+    let screen = |counter: &State<usize>, rows: usize| {
+        let theme = Theme::dark();
+        let mut column = Column::new().gap(8.0).padding(16.0).child(counter.region({
+            let counter = counter.clone();
+            move || {
+                let theme = Theme::dark();
+                Column::new()
+                    .child(Text::new(format!("нажатий: {}", counter.get())))
+                    .build(&theme)
+            }
+        }));
+        for index in 0..rows {
+            column = column.child(ListRow::new(format!("Строка {index:02}")));
+        }
+        column.build(&theme)
+    };
+
+    let mut runtime = UiRuntime::new(viewport(), Theme::dark());
+    runtime.prepare(screen(&counter, 40)).expect("first frame");
+    runtime.paint_cpu().expect("paint");
+
+    counter.set(1);
+    let applied = runtime.apply_regions();
+    runtime.restage().expect("restage");
+    runtime.paint_cpu().expect("paint");
+    let stats = runtime.stats();
+
+    assert_eq!(applied, 1, "exactly one region was declared");
+    assert!(
+        stats.built_nodes <= 3,
+        "a region update must not rebuild the 40-row list, got {stats}"
+    );
+    assert!(
+        stats.measured_leaves <= 8,
+        "the whole screen was measured again: {stats}"
+    );
+    let text = runtime
+        .tree()
+        .iter()
+        .find(|node| {
+            node.text
+                .as_ref()
+                .is_some_and(|content| content.text.contains("нажатий"))
+        })
+        .expect("the region's label exists");
+    assert!(
+        text.text
+            .as_ref()
+            .is_some_and(|content| content.text == "нажатий: 1"),
+        "the region re-ran but the value did not reach the tree: {:?}",
+        text.text.as_ref().map(|content| content.text.clone())
+    );
+}
+
+#[test]
+fn one_state_drives_every_region_that_declared_it() {
+    let shared = State::new(0i32);
+    // Takes the state by value: `region` needs an owned clone inside its
+    // closure, and borrowing here would fight the borrow checker for no reason.
+    fn region_of(shared: State<i32>) -> Element {
+        let probe = shared.clone();
+        shared.region(move || {
+            let theme = Theme::dark();
+            Column::new()
+                .child(Text::new(format!("{}", probe.get())))
+                .build(&theme)
+        })
+    }
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .gap(6.0)
+        .child(region_of(shared.clone()))
+        .child(region_of(shared.clone()))
+        .child(ListRow::new("независимая"))
+        .build(&theme);
+
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("first");
+    runtime.paint_cpu().expect("paint");
+
+    shared.set(7);
+    assert_eq!(
+        runtime.apply_regions(),
+        2,
+        "two regions declared this state"
+    );
+    runtime.restage().expect("restage");
+    runtime.paint_cpu().expect("paint");
+    let stats = runtime.stats();
+    assert!(
+        stats.built_nodes <= 5,
+        "two tiny regions must not rebuild the row: {stats}"
+    );
+}
+
+#[test]
+fn an_unrelated_state_change_applies_nothing() {
+    let first = State::new(0i32);
+    let second = State::new("b".to_string());
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .gap(6.0)
+        .child(first.region({
+            let first = first.clone();
+            move || {
+                let theme = Theme::dark();
+                Column::new()
+                    .child(Text::new(format!("{}", first.get())))
+                    .build(&theme)
+            }
+        }))
+        .child(ListRow::new("строка"))
+        .build(&theme);
+
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("first");
+    runtime.paint_cpu().expect("paint");
+
+    second.set("c".to_string());
+    assert_eq!(
+        runtime.apply_regions(),
+        0,
+        "a state nobody subscribes to must not re-run anything"
+    );
+    assert!(!runtime.has_pending_regions());
+}
+
+#[test]
+fn writing_an_equal_value_is_not_an_update() {
+    let value = State::new(3i32);
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .child(value.region({
+            let value = value.clone();
+            move || {
+                let theme = Theme::dark();
+                Column::new()
+                    .child(Text::new(format!("{}", value.get())))
+                    .build(&theme)
+            }
+        }))
+        .build(&theme);
+
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("first");
+    runtime.paint_cpu().expect("paint");
+
+    assert!(!value.set(3), "an equal write must report no change");
+    assert_eq!(runtime.apply_regions(), 0, "and must re-run nothing");
+
+    assert!(value.set(4), "a real change reports true");
+    assert_eq!(runtime.apply_regions(), 1);
+}
+
+#[test]
+fn region_update_keeps_focus_and_node_identity() {
+    let value = State::new(0i32);
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .gap(6.0)
+        .child(value.region({
+            let value = value.clone();
+            move || {
+                let theme = Theme::dark();
+                Column::new()
+                    .gap(4.0)
+                    .child(Text::new(format!("счётчик {}", value.get())))
+                    .child(Button::primary("Кнопка"))
+                    .build(&theme)
+            }
+        }))
+        .child(ListRow::new("под списком"))
+        .build(&theme);
+
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("first");
+    runtime.paint_cpu().expect("paint");
+
+    let button = runtime
+        .tree()
+        .iter()
+        .find(|node| node.tag == "button" && node.focusable)
+        .expect("button inside the region")
+        .id;
+    assert!(runtime.focus_node(button.0), "the button takes focus");
+
+    value.set(1);
+    runtime.apply_regions();
+    runtime.restage().expect("restage");
+    runtime.paint_cpu().expect("paint");
+
+    assert_eq!(
+        runtime.focused(),
+        Some(button),
+        "re-running a region must not move focus to a different node"
+    );
+    let still_button = runtime
+        .tree()
+        .iter()
+        .find(|node| node.tag == "button")
+        .expect("button still exists");
+    assert_eq!(
+        still_button.id, button,
+        "and must keep the same NodeId, otherwise the focus above is a lie"
+    );
+}
+
+#[test]
+fn a_state_dropped_by_the_app_stops_driving_regions() {
+    let value = State::new(1i32);
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .child(value.region({
+            let value = value.clone();
+            move || {
+                let theme = Theme::dark();
+                Column::new()
+                    .child(Text::new(format!("{}", value.get())))
+                    .build(&theme)
+            }
+        }))
+        .build(&theme);
+
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("first");
+    runtime.paint_cpu().expect("paint");
+
+    // The app forgets the state entirely; the next frame has no region.
+    drop(value);
+    runtime.prepare(plain_screen(3)).expect("replacement");
+    runtime.paint_cpu().expect("paint");
+    assert_eq!(
+        runtime.apply_regions(),
+        0,
+        "no region may survive its state"
+    );
+    assert!(!runtime.has_pending_regions());
+}
+
+#[test]
+#[should_panic(expected = "written while its own region was re-described")]
+fn writing_a_state_from_its_own_region_is_a_visible_error() {
+    let value = State::new(0i32);
+    let theme = Theme::dark();
+    // A closure that mutates the very state driving it would recurse forever
+    // without the guard. Silent stack overflow is not an acceptable failure.
+    let screen = Column::new()
+        .child(value.region({
+            let value = value.clone();
+            move || {
+                let theme = Theme::dark();
+                value.set(value.get() + 1);
+                Column::new().child(Text::new("нет")).build(&theme)
+            }
+        }))
+        .build(&theme);
+
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("first");
+    value.set(1);
+    runtime.apply_regions();
+}
+
+#[test]
+fn restage_is_cheap_when_nothing_changed() {
+    let mut runtime = UiRuntime::new(viewport(), Theme::dark());
+    runtime.prepare(plain_screen(60)).expect("first");
+    runtime.paint_cpu().expect("paint");
+    let before = runtime.stats();
+
+    runtime.restage().expect("restage");
+    runtime.paint_cpu().expect("paint");
+    let after = runtime.stats();
+    assert_eq!(
+        after.measured_leaves, 0,
+        "an unchanged tree was measured again: before={before} after={after}"
+    );
+    assert_eq!(after.primitives_painted, 0, "nothing to repaint");
+}

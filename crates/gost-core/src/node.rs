@@ -109,6 +109,8 @@ pub struct UiNode {
     pub rect: Rect,
     /// Paint-time offset for this node's descendants; see `Element::scroll`.
     pub scroll: Point,
+    /// If set, this node's subtree is re-described when the state changes.
+    pub region: Option<crate::element::RegionBinding>,
     pub on_click: Option<ClickHandler>,
     pub on_click_at: Option<ClickAtHandler>,
     pub on_pointer_move: Option<PointerMoveHandler>,
@@ -275,6 +277,7 @@ impl UiTree {
             disabled,
             selected,
             role,
+            region,
         } = element;
 
         if id.0 == self.nodes.len() {
@@ -300,6 +303,7 @@ impl UiTree {
                 disabled,
                 selected,
                 role,
+                region,
                 flags: NodeFlags::LAYOUT | NodeFlags::PAINT,
             });
         } else {
@@ -326,6 +330,7 @@ impl UiTree {
                 disabled,
                 selected,
                 role,
+                region,
                 flags: NodeFlags::LAYOUT | NodeFlags::PAINT,
             };
         }
@@ -354,6 +359,30 @@ impl UiTree {
         }
     }
 
+    /// Reconciles one existing node's subtree against a new description.
+    ///
+    /// Used by the runtime to re-run a single state region without touching
+    /// the rest of the tree. When the description changed kind (its root tag
+    /// differs from the node's), the node keeps its identity and only its
+    /// children are reconciled: dropping and re-inserting the node itself
+    /// would throw away focus and scroll for a change the parent never asked
+    /// for.
+    pub fn sync_node(&mut self, id: NodeId, element: Element) -> SyncReport {
+        let mut report = SyncReport::default();
+        if !self.is_alive(id) {
+            report.built += 1;
+            return report;
+        }
+        if self.nodes[id.0].tag == element.tag {
+            self.update(id, element, &mut report);
+        } else {
+            // Same slot, different kind: the contents below change, the slot
+            // and its own style do not.
+            self.sync_children(id, element.children, &mut report);
+        }
+        report
+    }
+
     /// Writes a matched node's fields and reconciles its children.
     fn update(&mut self, id: NodeId, element: Element, report: &mut SyncReport) {
         let Element {
@@ -374,6 +403,7 @@ impl UiTree {
             disabled,
             selected,
             role,
+            region,
         } = element;
 
         // Every rebuild allocates fresh closures, so handler identity is
@@ -394,9 +424,20 @@ impl UiTree {
         // Compared before `visual_changed`: a scroll step repaints and moves
         // hit-testing, but it is not a layout input (see `Element::scroll`).
         let scroll_changed = node.scroll != scroll;
+        // Region identity is the state, not the closure: `view()` allocates a
+        // fresh `Rc<dyn Fn>` every frame, so comparing closure pointers would
+        // mark every region node dirty each frame and undo the whole point of
+        // A2b. Same state => adopt the newer closure silently; a state that
+        // appeared or disappeared is a structural change worth flagging.
+        let region_changed = match (&node.region, &region) {
+            (Some(current), Some(next)) => current.probe.id() != next.probe.id(),
+            (None, None) => false,
+            _ => true,
+        };
         let visual_changed = style_changed
             || text_changed
             || scroll_changed
+            || region_changed
             || node.icon != icon
             || node.aria_label != aria_label
             || node.disabled != disabled
@@ -411,7 +452,7 @@ impl UiTree {
         if visual_changed {
             node.flags.insert(NodeFlags::PAINT);
         }
-        if style_changed || text_changed || visual_changed {
+        if style_changed || text_changed || visual_changed || region_changed {
             report.updated += 1;
         }
         if node.key != key {
@@ -429,6 +470,10 @@ impl UiTree {
         if scroll_changed {
             node.scroll = scroll;
         }
+        if region_changed {
+            node.flags.insert(NodeFlags::BUILD);
+        }
+        node.region = region;
         if node.aria_label != aria_label {
             node.aria_label = aria_label;
         }

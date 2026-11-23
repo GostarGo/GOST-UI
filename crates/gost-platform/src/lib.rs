@@ -529,7 +529,7 @@ impl<A: PlatformApp> Handler<A> {
         }
         self.ime_text = text;
         if changed {
-            self.render();
+            self.update();
         }
     }
 
@@ -565,17 +565,66 @@ impl<A: PlatformApp> Handler<A> {
         }
     }
 
+    /// Full frame: ask the app to re-describe the screen, sync it, present.
+    ///
+    /// The compatibility path: apps that keep their own data and rebuild
+    /// `view()` on every event land here, exactly as before `State`.
     fn render(&mut self) {
         #[cfg(all(target_os = "android", feature = "game-activity"))]
         self.sync_ime();
         #[cfg(feature = "accessibility")]
         self.drain_accessibility_actions();
-        let Some(window) = self.window.as_ref() else {
+        let Some((logical, target)) = self.begin_frame() else {
             return;
         };
+        let theme = self.app.theme();
+        let element = self.app.view(&theme, logical);
+        // `prepare` already lays the tree out and rebuilds the scene, so the
+        // paint step below must not restage the same work twice.
+        if let Err(error) = self.runtime.prepare(element) {
+            eprintln!("view: {error}");
+            return;
+        }
+        self.paint(target);
+    }
+
+    /// Region-driven frame: re-describe only the subtrees whose `State`
+    /// changed, relayout once and present.
+    ///
+    /// Falls back to a full `render()` when the app declared no regions,
+    /// which is what keeps every existing caller working untouched — adopting
+    /// `State` is incremental, not a rewrite.
+    fn update(&mut self) {
+        #[cfg(all(target_os = "android", feature = "game-activity"))]
+        self.sync_ime();
+        #[cfg(feature = "accessibility")]
+        self.drain_accessibility_actions();
+        if self.runtime.apply_regions() == 0 {
+            // No region claimed this change: the app owns its data, so ask it
+            // for a fresh description. Calling `update()` here would recurse.
+            self.render();
+            return;
+        }
+        let Some((_, target)) = self.begin_frame() else {
+            return;
+        };
+        if let Err(error) = self.runtime.restage() {
+            eprintln!("restage: {error}");
+            return;
+        }
+        self.paint(target);
+    }
+
+    /// Window/DPI/theme plumbing shared by both kinds of frame.
+    ///
+    /// Extracted because the two paths must agree on scale, viewport and safe
+    /// insets: a region frame that computed them differently would present at
+    /// a size other than the one that was laid out.
+    fn begin_frame(&mut self) -> Option<(Size, Size)> {
+        let window = self.window.as_ref()?;
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
-            return;
+            return None;
         }
         let target = Size::new(size.width as f32, size.height as f32);
         #[cfg(target_os = "android")]
@@ -609,7 +658,7 @@ impl<A: PlatformApp> Handler<A> {
             let rect = window.content_rect();
             let physical_height = target.height;
             // content_rect can include app/cutout reserved area; the system
-            // status bar on Android is 24–36 dp, and phone-shell adds 14 dp.
+            // status bar on Android is 24-36 dp, and phone-shell adds 14 dp.
             let top = if rect.top > 0 {
                 (rect.top as f32 / scale).clamp(24.0, 36.0)
             } else {
@@ -624,16 +673,26 @@ impl<A: PlatformApp> Handler<A> {
             let right = ((target.width - rect.right as f32) / scale).max(0.0);
             self.app.set_safe_insets(top.max(0.0), right, bottom, left);
         }
+
         let theme = self.app.theme();
         self.runtime.set_scale(scale);
         self.runtime.set_viewport(logical);
-        self.runtime.set_theme(theme.clone());
-        let element = self.app.view(&theme, logical);
-        if let Err(error) = self.runtime.prepare(element) {
-            eprintln!("view: {error}");
-            return;
-        }
+        self.runtime.set_theme(theme);
+        Some((logical, target))
+    }
 
+    /// Hands the current scene to the presenter.
+    ///
+    /// Never relayouts: staging belongs to the caller. That is what keeps
+    /// `prepare` and `restage` from running the same layout pass twice in one
+    /// frame — the duplication that made scroll frames cost a full relayout
+    /// before A2d.
+    fn paint(&mut self, target: Size) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let scale = window.scale_factor() as f32;
+        let logical = Size::new(target.width / scale, target.height / scale);
         let Some(presenter) = self.presenter.as_mut() else {
             return;
         };
@@ -721,6 +780,9 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
         self.window = Some(window);
         self.next_tick = Instant::now() + Duration::from_secs(1);
         self.last_tick = Instant::now();
+        // First frame is always a full render: no region exists yet, and an
+        // `update()` here would just fall through to `render()` while looking
+        // like something cleverer was happening.
         self.render();
         self.app.on_ready(&backend);
     }
@@ -758,7 +820,7 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
                 if self.pressed && self.runtime.pointer_move(self.logical_point()) {
-                    self.render();
+                    self.update();
                 }
             }
             WindowEvent::Touch(touch) => {
@@ -771,14 +833,14 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                     TouchPhase::Moved => {
                         if self.pressed {
                             let _ = self.runtime.pointer_move(self.logical_point());
-                            self.render();
+                            self.update();
                         }
                     }
                     TouchPhase::Ended => {
                         if self.pressed {
                             self.pressed = false;
                             if self.runtime.click(self.logical_point()) {
-                                self.render();
+                                self.update();
                             }
                         }
                     }
@@ -793,7 +855,7 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
                 };
                 if self.app.on_scroll(delta) {
-                    self.render();
+                    self.update();
                 }
             }
             WindowEvent::MouseInput {
@@ -807,14 +869,14 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                         self.pressed = false;
                         let point = self.logical_point();
                         if self.runtime.click(point) {
-                            self.render();
+                            self.update();
                         }
                     }
                 }
             },
             WindowEvent::Ime(Ime::Commit(text)) => {
                 if self.app.on_text(&text) {
-                    self.render();
+                    self.update();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -832,7 +894,7 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                 if let Some(key) = key {
                     let app_handled = self.app.on_key(key);
                     if app_handled {
-                        self.render();
+                        self.update();
                     } else {
                         let focus_handled = match key {
                             Key::Tab => self.runtime.focus_next(true),
@@ -840,14 +902,14 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                             _ => false,
                         };
                         if focus_handled {
-                            self.render();
+                            self.update();
                         }
                     }
                 } else if let Some(text) = event.text.as_ref()
                     && !text.is_empty()
                     && self.app.on_text(text)
                 {
-                    self.render();
+                    self.update();
                 }
             }
             _ => {}
@@ -861,6 +923,12 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
             event_loop.exit();
             return;
         }
+        // A state written by a timer or a background completion has to reach
+        // the screen even when the app implements none of the animation
+        // callbacks; this is what makes `State` work without polling.
+        if self.runtime.has_pending_regions() {
+            self.update();
+        }
         let now = Instant::now();
         let mut deadline = self.next_tick;
         if self.app.wants_animation() {
@@ -869,7 +937,7 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                 self.last_frame = now;
                 self.next_frame = now + self.app.animation_interval();
                 if self.app.on_animation_tick(elapsed) {
-                    self.render();
+                    self.update();
                 }
             }
             if self.app.wants_animation() {
@@ -881,7 +949,7 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
             self.last_tick = now;
             self.next_tick = now + Duration::from_secs(1);
             if self.app.tick(elapsed) {
-                self.render();
+                self.update();
             }
             deadline = deadline.min(self.next_tick);
         }

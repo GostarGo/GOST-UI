@@ -37,6 +37,32 @@ pub struct TextContent {
     pub style: TextStyle,
 }
 
+/// Something the runtime can ask "did you change since I last looked?".
+///
+/// Implemented by `gost_runtime::State<T>`. It lives here so an `Element` can
+/// name its data dependency without gost-core depending on the runtime, and so
+/// no `Any`/downcast dance is needed: the closure re-describes its own subtree
+/// and reads the state it captured.
+pub trait StateProbe {
+    /// Stable identity of the underlying state.
+    fn id(&self) -> u64;
+    /// Non-consuming peek, used to decide whether a frame is needed at all.
+    fn is_changed(&self) -> bool;
+    /// Consumes the "changed" flag: true at most once per update.
+    fn take_changed(&self) -> bool;
+    /// Arms/disarms the re-entrancy guard while a region of this state is
+    /// being re-described. Without it a closure that writes the very state
+    /// driving it recurses until the stack dies.
+    fn set_applying(&self, applying: bool);
+}
+
+/// A subtree that is re-described when its state changes.
+#[derive(Clone)]
+pub struct RegionBinding {
+    pub probe: Rc<dyn StateProbe>,
+    pub build: Rc<dyn Fn() -> Element>,
+}
+
 #[derive(Clone)]
 pub struct Element {
     pub tag: &'static str,
@@ -63,6 +89,8 @@ pub struct Element {
     pub disabled: bool,
     pub selected: bool,
     pub role: Role,
+    /// Set by `State::region`: this node's subtree is owned by a state value.
+    pub region: Option<RegionBinding>,
 }
 
 impl std::fmt::Debug for Element {
@@ -101,7 +129,18 @@ impl Element {
             disabled: false,
             selected: false,
             role: Role::Generic,
+            region: None,
         }
+    }
+
+    /// Attaches a state region to this node.
+    ///
+    /// Use [`gost_runtime::State::region`] instead of this directly; this form
+    /// exists so gost-core stays free of any reactive machinery.
+    #[must_use]
+    pub fn with_region(mut self, binding: RegionBinding) -> Self {
+        self.region = Some(binding);
+        self
     }
 
     pub fn text(text: impl Into<String>) -> Self {

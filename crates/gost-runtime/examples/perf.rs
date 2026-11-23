@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use gost_core::{Element, FrameStats, LayoutEngine, Size, Theme};
 use gost_render::{Renderer, build_scene};
 use gost_render_cpu::CpuRenderer;
-use gost_runtime::UiRuntime;
+use gost_runtime::{State, UiRuntime};
 use gost_text::FontRegistry;
 use gost_widgets::{Button, Column, ListRow, Row, ScrollView, Text, TextField, Widget};
 
@@ -128,6 +128,112 @@ fn grid(theme: &Theme, revision: usize) -> Element {
         column = column.child(Text::new(format!("строка {index:05}{mark} — значение")).size(12.0));
     }
     ScrollView::new().grow(1.0).child(column).build(theme)
+}
+
+/// The claim ADR-019 made and could not prove at the time: the remaining
+/// cost of a scroll frame is the app re-describing the whole screen, not the
+/// scrolling. Two variants of the same screen, same number of updates.
+///
+/// `described` — the app rebuilds `view()` every frame (the pre-State path).
+/// `state_driven` — only the region is re-described (A3).
+fn state_vs_describe(
+    rows: usize,
+) -> (
+    Vec<f64>,
+    Vec<f64>,
+    gost_core::FrameStats,
+    gost_core::FrameStats,
+) {
+    let counter = State::new(0usize);
+    let theme = Theme::dark();
+
+    // Same tree in both cases; only the update mechanism differs.
+    let mut described = UiRuntime::new(Size::new(393.0, 852.0), theme.clone());
+    described.prepare(typed_with_rows(0, rows)).expect("base");
+    described.paint_cpu().expect("base paint");
+    let mut d_times = Vec::with_capacity(30);
+    for step in 1..=30 {
+        let started = Instant::now();
+        described
+            .prepare(typed_with_rows(step, rows))
+            .expect("describe frame");
+        let _ = described.paint_cpu();
+        d_times.push(ms(started.elapsed()));
+    }
+    let d_stats = described.stats();
+
+    let mut driven = UiRuntime::new(Size::new(393.0, 852.0), theme);
+    driven.prepare(region_screen(&counter, rows)).expect("base");
+    driven.paint_cpu().expect("base paint");
+    let mut s_times = Vec::with_capacity(30);
+    let mut apply_times = Vec::with_capacity(30);
+    let mut restage_times = Vec::with_capacity(30);
+    let mut paint_times = Vec::with_capacity(30);
+    for step in 1..=30 {
+        let started = Instant::now();
+        counter.set(step);
+        let apply_started = Instant::now();
+        driven.apply_regions();
+        apply_times.push(ms(apply_started.elapsed()));
+        let restage_started = Instant::now();
+        driven.restage().expect("restage");
+        restage_times.push(ms(restage_started.elapsed()));
+        let paint_started = Instant::now();
+        let _ = driven.paint_cpu();
+        paint_times.push(ms(paint_started.elapsed()));
+        s_times.push(ms(started.elapsed()));
+    }
+    println!(
+        "  driven split: apply={:.2} restage={:.2} paint={:.2} (ms, median)",
+        percentile(&apply_times, 0.5),
+        percentile(&restage_times, 0.5),
+        percentile(&paint_times, 0.5)
+    );
+    let s_stats = driven.stats();
+    (d_times, s_times, d_stats, s_stats)
+}
+
+fn typed_with_rows(count: usize, rows: usize) -> Element {
+    let theme = Theme::dark();
+    let mut column = Column::new()
+        .gap(8.0)
+        .padding(16.0)
+        .child(Text::new("Профиль").size(24.0))
+        .child(TextField::new("email").value(format!("user{count:03}@example.com")));
+    for index in 0..rows {
+        column = column.child(
+            ListRow::new(format!("Группа {index:04}"))
+                .subtitle("Ежедневные задачи")
+                .meta(format!("{} мс", 10 + index % 90)),
+        );
+    }
+    column.build(&theme)
+}
+
+fn region_screen(counter: &State<usize>, rows: usize) -> Element {
+    let theme = Theme::dark();
+    let mut column = Column::new().gap(8.0).padding(16.0).child({
+        // Two names on purpose: `region` borrows the state to read its id,
+        // while the closure must own one. Reusing the name moves out of a
+        // live borrow.
+        let probe = counter.clone();
+        counter.region(move || {
+            let theme = Theme::dark();
+            Column::new()
+                .gap(8.0)
+                .child(Text::new("Профиль").size(24.0))
+                .child(TextField::new("email").value(format!("user{:03}@example.com", probe.get())))
+                .build(&theme)
+        })
+    });
+    for index in 0..rows {
+        column = column.child(
+            ListRow::new(format!("Группа {index:04}"))
+                .subtitle("Ежедневные задачи")
+                .meta(format!("{} мс", 10 + index % 90)),
+        );
+    }
+    column.build(&theme)
 }
 
 #[derive(Default)]
@@ -314,22 +420,85 @@ struct Report {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut json = false;
     let mut locality_mode = false;
     let mut only: Option<String> = None;
     let mut reps_override: Option<usize> = None;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
+    let mut compare_rows: Option<usize> = None;
+    let mut index = 0;
+    while index < argv.len() {
+        match argv[index].as_str() {
             "--json" => json = true,
             "--assert-locality" => locality_mode = true,
-            "--scene" => only = args.next(),
-            "--reps" => reps_override = args.next().and_then(|value| value.parse().ok()),
+            "--state-compare" => {
+                compare_rows = Some(
+                    argv.get(index + 1)
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(2000),
+                );
+                index += 1;
+            }
+            "--scene" => {
+                only = argv.get(index + 1).cloned();
+                index += 1;
+            }
+            "--reps" => {
+                reps_override = argv.get(index + 1).and_then(|value| value.parse().ok());
+                index += 1;
+            }
             other => {
                 eprintln!("unknown argument: {other}");
                 process::exit(2);
             }
         }
+        index += 1;
+    }
+
+    if let Some(rows) = compare_rows {
+        let (described, driven, describe_stats, state_stats) = state_vs_describe(rows);
+        println!("rows={rows}");
+        let line = |label: &str, ms_value: f64, stats: &gost_core::FrameStats| {
+            println!(
+                "  {label:<28} {:>6.2} ms  built={:<4} written={:<5} changed={:<5} \
+                 measured={:<4} painted={}/{}",
+                ms_value,
+                stats.built_nodes,
+                stats.layout_nodes_written,
+                stats.layout_nodes_changed,
+                stats.measured_leaves,
+                stats.primitives_painted,
+                stats.primitives_built
+            );
+        };
+        line(
+            "app re-describes the screen",
+            percentile(&described, 0.5),
+            &describe_stats,
+        );
+        line(
+            "State-driven region",
+            percentile(&driven, 0.5),
+            &state_stats,
+        );
+
+        // The one cost no counter covers: `paint_cpu` keeps the previous
+        // display list for the next damage comparison by cloning it. On a
+        // large scene that allocation dwarfs the work it is meant to save.
+        let mut runtime = UiRuntime::new(Size::new(393.0, 852.0), Theme::dark());
+        runtime.prepare(typed_with_rows(0, rows)).expect("scene");
+        runtime.paint_cpu().expect("paint");
+        let scene = runtime.scene().clone();
+        let started = Instant::now();
+        for _ in 0..20 {
+            std::hint::black_box(scene.clone());
+        }
+        println!(
+            "  Scene::clone() ({} primitives): {:.2} ms per copy",
+            scene.primitives.len(),
+            ms(started.elapsed()) / 20.0
+        );
+        return;
     }
 
     if locality_mode {

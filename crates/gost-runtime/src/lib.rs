@@ -1,6 +1,11 @@
 //! Build → layout → scene → paint pipeline shared by native, web and snapshots.
+//!
+//! State-driven updates live in [`state`]: a changed value re-runs only the
+//! region that declared it.
 
 #![forbid(unsafe_code)]
+
+pub mod state;
 
 use std::path::Path;
 use std::rc::Rc;
@@ -11,6 +16,7 @@ use gost_core::{Element, LayoutEngine, NodeId, Theme};
 use gost_render::{Damage, Renderer, Scene, build_scene};
 use gost_render_cpu::{CpuRenderer, RenderError};
 use gost_text::FontRegistry;
+pub use state::State;
 
 #[derive(Debug)]
 pub enum RuntimeError {
@@ -81,6 +87,11 @@ pub struct UiRuntime {
     /// Generation of the focused slot; a recycled slot is not the same node.
     focus_generation: u32,
     states: Vec<NodeState>,
+    /// Nodes that describe themselves from a state region, by state id.
+    /// Rebuilt during `prepare`; a state change re-runs only these.
+    regions: std::collections::HashMap<u64, Vec<NodeId>>,
+    /// Weak probes so a dropped `State` does not keep regions alive.
+    probes: std::collections::HashMap<u64, std::rc::Rc<dyn gost_core::StateProbe>>,
     stats: gost_core::FrameStats,
 }
 
@@ -106,6 +117,8 @@ impl UiRuntime {
             focus: None,
             focus_generation: 0,
             states: Vec::new(),
+            regions: std::collections::HashMap::new(),
+            probes: std::collections::HashMap::new(),
             stats: gost_core::FrameStats::default(),
         }
     }
@@ -194,7 +207,6 @@ impl UiRuntime {
 
     /// Syncs tree/layout/scene without painting. Used by GPU presenters.
     pub fn prepare(&mut self, element: Element) -> Result<(), RuntimeError> {
-        let previous = self.previous_scene.take();
         self.stats = gost_core::FrameStats::default();
         let arena_before = self.tree.len();
         // Ancestors of the focused node, captured before the sync: after it,
@@ -221,15 +233,6 @@ impl UiRuntime {
         self.stats.handlers_replaced = report.handlers_replaced;
         self.stats.new_nodes = self.tree.len().saturating_sub(arena_before);
         self.stats.dropped_nodes = report.dropped;
-        self.layout
-            .layout(&mut self.tree, self.viewport, self.fonts.as_ref())?;
-        let counts = self.layout.counts();
-        self.stats.taffy_rebuilds = counts.taffy_rebuilds;
-        self.stats.taffy_nodes_created = counts.taffy_nodes_created;
-        self.stats.taffy_children_reattached = counts.taffy_children_reattached;
-        self.stats.measured_leaves = counts.measured_leaves;
-        self.stats.layout_nodes_written = counts.nodes_written;
-        self.stats.layout_nodes_changed = counts.nodes_changed;
         if self.focus.is_some() {
             // Keep focus when the same arena slot still holds the same widget.
             let still_valid = self.focus.is_some_and(|id| {
@@ -252,6 +255,33 @@ impl UiRuntime {
                 self.focus_generation = restored.map_or(0, |id| self.tree.generation(id));
             }
         }
+        self.collect_regions();
+        self.restage_inner()
+    }
+
+    /// Re-runs layout, the scene pass and damage for a tree that changed
+    /// without a new description — the path a state region takes.
+    ///
+    /// Split out of `prepare` because before this existed every state update
+    /// had to re-describe the whole screen, and a scroll frame cost
+    /// `describe + sync + scene` over all nodes (ADR-019 measures 9.6 ms of
+    /// that at 2 000 rows).
+    pub fn restage(&mut self) -> Result<(), RuntimeError> {
+        self.restage_inner()
+    }
+
+    fn restage_inner(&mut self) -> Result<(), RuntimeError> {
+        let previous = self.previous_scene.take();
+        self.layout
+            .layout(&mut self.tree, self.viewport, self.fonts.as_ref())
+            .map_err(RuntimeError::Layout)?;
+        let counts = self.layout.counts();
+        self.stats.taffy_rebuilds = counts.taffy_rebuilds;
+        self.stats.taffy_nodes_created = counts.taffy_nodes_created;
+        self.stats.taffy_children_reattached = counts.taffy_children_reattached;
+        self.stats.measured_leaves = counts.measured_leaves;
+        self.stats.layout_nodes_written = counts.nodes_written;
+        self.stats.layout_nodes_changed = counts.nodes_changed;
         self.rebuild_scene();
         self.pending_damage = previous
             .map(|previous| self.scene.damage_from(&previous))
@@ -263,6 +293,101 @@ impl UiRuntime {
             Damage::None => 0.0,
         };
         Ok(())
+    }
+
+    /// Rebuilds the region index from the live tree.
+    ///
+    /// Cheap (one pass over nodes that exist anyway) and deliberately not
+    /// incremental: an index that drifts from the tree is worse than a walk,
+    /// and `prepare` already traverses the tree to clear flags.
+    fn collect_regions(&mut self) {
+        self.regions.clear();
+        self.probes.clear();
+        for node in self.tree.iter() {
+            if let Some(binding) = &node.region {
+                let id = binding.probe.id();
+                self.regions.entry(id).or_default().push(node.id);
+                self.probes
+                    .entry(id)
+                    .or_insert_with(|| Rc::clone(&binding.probe));
+            }
+        }
+    }
+
+    /// Re-describes every region whose state changed since the last frame.
+    ///
+    /// Returns how many regions were re-run. The point of the whole mechanism
+    /// is that this costs one subtree instead of a screen: assert it with
+    /// `FrameStats::built_nodes`, do not trust it by reading the code.
+    pub fn apply_regions(&mut self) -> usize {
+        let arena_before = self.tree.len();
+        let mut changed: Vec<u64> = Vec::new();
+        for (id, probe) in &self.probes {
+            if probe.take_changed() {
+                changed.push(*id);
+            }
+        }
+        if changed.is_empty() {
+            return 0;
+        }
+
+        // A region frame is a frame: its counters must describe *this* frame,
+        // not the describe-frame that happened to precede it. Without this
+        // reset the locality gate reads the previous frame's numbers and can
+        // stay green while region updates get worse.
+        self.stats = gost_core::FrameStats::default();
+
+        let mut applied = 0usize;
+        let mut report = gost_core::SyncReport::default();
+        for id in changed {
+            let Some(nodes) = self.regions.get(&id).cloned() else {
+                continue;
+            };
+            let Some(probe) = self.probes.get(&id).cloned() else {
+                continue;
+            };
+            probe.set_applying(true);
+            for node_id in nodes {
+                // Take the closure out of the borrow of the tree before
+                // calling it: `sync_node` needs `&mut self.tree`.
+                let Some(build) = self
+                    .tree
+                    .get(node_id)
+                    .and_then(|node| node.region.as_ref())
+                    .map(|binding| Rc::clone(&binding.build))
+                else {
+                    continue;
+                };
+                let element = (build)();
+                let node_report = self.tree.sync_node(node_id, element);
+                report.updated += node_report.updated;
+                report.built += node_report.built;
+                report.dropped += node_report.dropped;
+                report.moved += node_report.moved;
+                report.handlers_replaced += node_report.handlers_replaced;
+                applied += 1;
+            }
+            probe.set_applying(false);
+        }
+        let arena_after = self.tree.len();
+        self.stats.built_nodes = report.built;
+        self.stats.rebuilt_nodes = report.updated;
+        self.stats.dropped_nodes = report.dropped;
+        self.stats.handlers_replaced = report.handlers_replaced;
+        self.stats.new_nodes = arena_after.saturating_sub(arena_before);
+        if applied > 0 && std::env::var("GOST_DIAG").as_deref() == Ok("1") {
+            eprintln!(
+                "gost: re-ran {applied} state region(s): {} built, {} updated",
+                report.built, report.updated
+            );
+        }
+        applied
+    }
+
+    /// Whether any state has an update waiting (non-consuming).
+    #[must_use]
+    pub fn has_pending_regions(&self) -> bool {
+        self.probes.values().any(|probe| probe.is_changed())
     }
 
     /// Rebuilds the display list and consumes `NodeFlags::PAINT`.
@@ -318,6 +443,10 @@ impl UiRuntime {
     pub fn paint_cpu(&mut self) -> Result<(), RuntimeError> {
         let damage = self.pending_damage;
         if damage == Damage::None {
+            // Nothing was handed to the renderer, and the stats must say so:
+            // leaving the previous frame's count here made an unchanged frame
+            // look like it repainted the whole scene.
+            self.stats.primitives_painted = 0;
             self.previous_scene = Some(self.scene.clone());
             return Ok(());
         }
