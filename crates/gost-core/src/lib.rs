@@ -17,7 +17,7 @@ pub mod theme;
 
 pub use color::Color;
 pub use element::{Element, RegionBinding, Role, StateProbe, TextContent};
-pub use event::{Key, UiEvent};
+pub use event::{EventFlow, InputEvent, Key, Modifiers, PointerButton, PointerInfo, UiEvent};
 pub use geometry::{
     Corners, Dimension, EdgeInsets, EdgeInsetsAuto, LengthPercentage, LengthPercentageAuto, Point,
     Rect, Size,

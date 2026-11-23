@@ -14,14 +14,16 @@ use accesskit::{
 };
 #[cfg(feature = "accessibility")]
 use accesskit_winit::Adapter as A11yAdapter;
-use gost_core::{Element, Key, Size, Theme};
+use gost_core::{
+    Element, InputEvent, Key, Modifiers, PointerButton, PointerInfo, Rect, Size, Theme,
+};
 use gost_runtime::UiRuntime;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 #[cfg(all(target_os = "android", feature = "game-activity"))]
 use winit::platform::android::ActiveEventLoopExtAndroid;
 #[cfg(target_os = "android")]
@@ -137,6 +139,17 @@ pub trait PlatformApp {
 
     fn animation_interval(&self) -> Duration {
         Duration::from_millis(16)
+    }
+}
+
+/// winit reports modifier state as its own struct; this maps it once, at the
+/// edge, so no widget ever has to know which windowing library delivered it.
+fn from_winit_modifiers(state: ModifiersState) -> Modifiers {
+    Modifiers {
+        shift: state.shift_key(),
+        ctrl: state.control_key(),
+        alt: state.alt_key(),
+        meta: state.super_key(),
     }
 }
 
@@ -311,7 +324,10 @@ struct Handler<A: PlatformApp> {
     backend: Option<BackendInfo>,
     prefer_gpu: bool,
     cursor: (f32, f32),
-    pressed: bool,
+    /// Keyboard modifiers as last reported by the windowing system. winit
+    /// delivers them as a separate event, so they have to live on the handler
+    /// — without them Ctrl+A and "a" are indistinguishable to a widget.
+    modifiers: Modifiers,
     next_tick: Instant,
     last_tick: Instant,
     next_frame: Instant,
@@ -411,7 +427,7 @@ impl<A: PlatformApp> Handler<A> {
             backend: None,
             prefer_gpu,
             cursor: (0.0, 0.0),
-            pressed: false,
+            modifiers: Modifiers::none(),
             next_tick: Instant::now() + Duration::from_secs(1),
             last_tick: Instant::now(),
             next_frame: Instant::now() + Duration::from_millis(16),
@@ -720,7 +736,7 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
         {
             self.presenter = None;
             self.window = None;
-            self.pressed = false;
+            self.runtime.release_capture();
         }
     }
 
@@ -806,7 +822,10 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                 {
                     self.accessibility = None;
                 }
-                self.pressed = false;
+                // Android destroys the surface on pause; a pointer that was
+                // held when we suspended must not still own capture when the
+                // activity resumes with a fresh tree.
+                self.runtime.release_capture();
             }
             WindowEvent::Occluded(true) | WindowEvent::Focused(false) => {
                 self.app.set_visible(false);
@@ -819,33 +838,53 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.render(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
-                if self.pressed && self.runtime.pointer_move(self.logical_point()) {
+                // Moves go to the router unconditionally. The old code only
+                // forwarded moves while a button was held, so hover — and
+                // every tooltip, pressed style and cursor change that depends
+                // on it — could not exist. `dispatch` answers false when the
+                // hover set did not change, so this costs nothing on still
+                // cursors.
+                if self.runtime.dispatch(InputEvent::PointerMove {
+                    position: self.logical_point(),
+                    modifiers: self.modifiers,
+                }) {
                     self.update();
                 }
             }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                // winit wraps the state: `Modifiers::state()` is the actual
+                // bitfield, and the wrapper exists so future event kinds can
+                // carry more than the raw mask.
+                self.modifiers = from_winit_modifiers(modifiers.state());
+            }
             WindowEvent::Touch(touch) => {
                 self.cursor = (touch.location.x as f32, touch.location.y as f32);
-                match touch.phase {
-                    TouchPhase::Started => {
-                        self.pressed = true;
-                        self.cursor = (touch.location.x as f32, touch.location.y as f32);
-                    }
-                    TouchPhase::Moved => {
-                        if self.pressed {
-                            let _ = self.runtime.pointer_move(self.logical_point());
-                            self.update();
-                        }
-                    }
-                    TouchPhase::Ended => {
-                        if self.pressed {
-                            self.pressed = false;
-                            if self.runtime.click(self.logical_point()) {
-                                self.update();
-                            }
-                        }
-                    }
-                    TouchPhase::Cancelled => {
-                        self.pressed = false;
+                let point = self.logical_point();
+                let info = PointerInfo {
+                    position: point,
+                    local: gost_core::Point::ZERO,
+                    rect: Rect::ZERO,
+                    button: PointerButton::Primary,
+                    modifiers: self.modifiers,
+                };
+                if touch.phase == TouchPhase::Cancelled {
+                    // A cancelled touch drops capture without activating
+                    // anything: delivering it as a release inside the pressed
+                    // node would turn a system gesture into a phantom tap.
+                    self.runtime.release_capture();
+                    self.update();
+                } else {
+                    let event = match touch.phase {
+                        TouchPhase::Started => InputEvent::PointerDown(info),
+                        TouchPhase::Moved => InputEvent::PointerMove {
+                            position: point,
+                            modifiers: self.modifiers,
+                        },
+                        TouchPhase::Ended => InputEvent::PointerUp(info),
+                        TouchPhase::Cancelled => unreachable!("handled above"),
+                    };
+                    if self.runtime.dispatch(event) {
+                        self.update();
                     }
                 }
             }
@@ -854,28 +893,52 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
                 };
-                if self.app.on_scroll(delta) {
+                // The tree gets the wheel first: a ScrollView that consumes it
+                // must not also make the app scroll. The app hook stays as the
+                // fallback for screens that predate per-node wheel handlers.
+                let consumed = self.runtime.dispatch(InputEvent::Wheel {
+                    position: self.logical_point(),
+                    delta,
+                    modifiers: self.modifiers,
+                });
+                if !consumed && self.app.on_scroll(delta) {
                     self.update();
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => match state {
-                ElementState::Pressed => self.pressed = true,
-                ElementState::Released => {
-                    if self.pressed {
-                        self.pressed = false;
-                        let point = self.logical_point();
-                        if self.runtime.click(point) {
-                            self.update();
-                        }
-                    }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let point = self.logical_point();
+                let info = PointerInfo {
+                    position: point,
+                    local: gost_core::Point::ZERO,
+                    rect: Rect::ZERO,
+                    button: match button {
+                        MouseButton::Left => PointerButton::Primary,
+                        MouseButton::Right => PointerButton::Secondary,
+                        MouseButton::Middle => PointerButton::Middle,
+                        _ => PointerButton::Primary,
+                    },
+                    modifiers: self.modifiers,
+                };
+                // Press and release both go through the router, which owns
+                // press/capture state per node. The handler used to keep one
+                // global `pressed` bool, which could not tell a slider drag
+                // from a hover and lost any gesture that left the widget.
+                let event = match state {
+                    ElementState::Pressed => InputEvent::PointerDown(info),
+                    ElementState::Released => InputEvent::PointerUp(info),
+                };
+                if self.runtime.dispatch(event) {
+                    self.update();
                 }
-            },
+            }
             WindowEvent::Ime(Ime::Commit(text)) => {
-                if self.app.on_text(&text) {
+                // Committed IME text belongs to the focused field, not only to
+                // the app: until now `on_input` was registered by TextField and
+                // never called by anything.
+                if self.runtime.dispatch(InputEvent::TextInput {
+                    text: text.to_string(),
+                }) || self.app.on_text(&text)
+                {
                     self.update();
                 }
             }
@@ -885,30 +948,48 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                     PhysicalKey::Code(KeyCode::Tab) => Some(Key::Tab),
                     PhysicalKey::Code(KeyCode::Enter) => Some(Key::Enter),
                     PhysicalKey::Code(KeyCode::Backspace) => Some(Key::Backspace),
+                    PhysicalKey::Code(KeyCode::Delete) => Some(Key::Delete),
                     PhysicalKey::Code(KeyCode::ArrowUp) => Some(Key::ArrowUp),
                     PhysicalKey::Code(KeyCode::ArrowDown) => Some(Key::ArrowDown),
                     PhysicalKey::Code(KeyCode::ArrowLeft) => Some(Key::ArrowLeft),
                     PhysicalKey::Code(KeyCode::ArrowRight) => Some(Key::ArrowRight),
+                    PhysicalKey::Code(KeyCode::Home) => Some(Key::Home),
+                    PhysicalKey::Code(KeyCode::End) => Some(Key::End),
                     _ => None,
                 };
-                if let Some(key) = key {
-                    let app_handled = self.app.on_key(key);
-                    if app_handled {
-                        self.update();
-                    } else {
-                        let focus_handled = match key {
-                            Key::Tab => self.runtime.focus_next(true),
-                            Key::Enter => self.runtime.activate_focus(),
+                // Every branch below answers one question: did anything in
+                // the app or the tree change? If yes, present a new frame.
+                // Written as one `let handled = ...` per case rather than a
+                // ladder of `if x { update() } else if y { update() }`, which
+                // clippy rightly reads as two copies of the same block.
+                let handled = if let Some(key) = key {
+                    // Order: the focused widget and its ancestors first (a
+                    // combobox owns ArrowDown), then the app hook, then the
+                    // default focus behaviour. Reversing this is how Tab stops
+                    // working inside a dialog that merely listens for keys.
+                    self.runtime.dispatch(InputEvent::KeyDown {
+                        key,
+                        modifiers: self.modifiers,
+                    }) || self.app.on_key(key)
+                        || match (key, self.modifiers.shift) {
+                            (Key::Tab, false) => self.runtime.focus_next(true),
+                            (Key::Tab, true) => self.runtime.focus_next(false),
+                            (Key::Enter, _) => self.runtime.activate_focus(),
                             _ => false,
-                        };
-                        if focus_handled {
-                            self.update();
                         }
-                    }
                 } else if let Some(text) = event.text.as_ref()
                     && !text.is_empty()
-                    && self.app.on_text(text)
                 {
+                    // Composed characters: the focused field first, the app
+                    // as fallback. The dispatch half is what makes TextField
+                    // receive anything at all.
+                    self.runtime.dispatch(InputEvent::TextInput {
+                        text: text.to_string(),
+                    }) || self.app.on_text(text)
+                } else {
+                    false
+                };
+                if handled {
                     self.update();
                 }
             }

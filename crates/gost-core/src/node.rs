@@ -3,7 +3,8 @@
 use std::fmt::Write as _;
 
 use crate::element::{
-    ClickAtHandler, ClickHandler, Element, InputHandler, PointerMoveHandler, Role, TextContent,
+    ClickAtHandler, ClickHandler, Element, HoverHandler, InputHandler, KeyDownHandler,
+    PointerDownHandler, PointerMoveHandler, PointerUpHandler, Role, TextContent, WheelHandler,
 };
 use std::rc::Rc;
 
@@ -115,6 +116,13 @@ pub struct UiNode {
     pub on_click_at: Option<ClickAtHandler>,
     pub on_pointer_move: Option<PointerMoveHandler>,
     pub on_input: Option<InputHandler>,
+    /// Routed handlers; see `Element`'s fields of the same name.
+    pub on_pointer_down: Option<PointerDownHandler>,
+    pub on_pointer_up: Option<PointerUpHandler>,
+    pub on_pointer_enter: Option<HoverHandler>,
+    pub on_pointer_leave: Option<HoverHandler>,
+    pub on_key_down: Option<KeyDownHandler>,
+    pub on_wheel: Option<WheelHandler>,
     pub focusable: bool,
     pub disabled: bool,
     pub selected: bool,
@@ -273,6 +281,12 @@ impl UiTree {
             on_click_at,
             on_pointer_move,
             on_input,
+            on_pointer_down,
+            on_pointer_up,
+            on_pointer_enter,
+            on_pointer_leave,
+            on_key_down,
+            on_wheel,
             focusable,
             disabled,
             selected,
@@ -299,6 +313,12 @@ impl UiTree {
                 on_click_at,
                 on_pointer_move,
                 on_input,
+                on_pointer_down,
+                on_pointer_up,
+                on_pointer_enter,
+                on_pointer_leave,
+                on_key_down,
+                on_wheel,
                 focusable,
                 disabled,
                 selected,
@@ -326,6 +346,12 @@ impl UiTree {
                 on_click_at,
                 on_pointer_move,
                 on_input,
+                on_pointer_down,
+                on_pointer_up,
+                on_pointer_enter,
+                on_pointer_leave,
+                on_key_down,
+                on_wheel,
                 focusable,
                 disabled,
                 selected,
@@ -399,6 +425,12 @@ impl UiTree {
             on_click_at,
             on_pointer_move,
             on_input,
+            on_pointer_down,
+            on_pointer_up,
+            on_pointer_enter,
+            on_pointer_leave,
+            on_key_down,
+            on_wheel,
             focusable,
             disabled,
             selected,
@@ -413,7 +445,13 @@ impl UiTree {
         let handlers_same = handlers_eq(&self.nodes[id.0].on_click, &on_click)
             && handlers_eq(&self.nodes[id.0].on_click_at, &on_click_at)
             && handlers_eq(&self.nodes[id.0].on_pointer_move, &on_pointer_move)
-            && handlers_eq(&self.nodes[id.0].on_input, &on_input);
+            && handlers_eq(&self.nodes[id.0].on_input, &on_input)
+            && handlers_eq(&self.nodes[id.0].on_pointer_down, &on_pointer_down)
+            && handlers_eq(&self.nodes[id.0].on_pointer_up, &on_pointer_up)
+            && handlers_eq(&self.nodes[id.0].on_pointer_enter, &on_pointer_enter)
+            && handlers_eq(&self.nodes[id.0].on_pointer_leave, &on_pointer_leave)
+            && handlers_eq(&self.nodes[id.0].on_key_down, &on_key_down)
+            && handlers_eq(&self.nodes[id.0].on_wheel, &on_wheel);
         if !handlers_same {
             report.handlers_replaced += 1;
         }
@@ -482,6 +520,12 @@ impl UiTree {
             node.on_click_at = on_click_at;
             node.on_pointer_move = on_pointer_move;
             node.on_input = on_input;
+            node.on_pointer_down = on_pointer_down;
+            node.on_pointer_up = on_pointer_up;
+            node.on_pointer_enter = on_pointer_enter;
+            node.on_pointer_leave = on_pointer_leave;
+            node.on_key_down = on_key_down;
+            node.on_wheel = on_wheel;
         }
         node.focusable = focusable;
         node.disabled = disabled;
@@ -586,6 +630,12 @@ impl UiTree {
             node.on_click_at = None;
             node.on_pointer_move = None;
             node.on_input = None;
+            node.on_pointer_down = None;
+            node.on_pointer_up = None;
+            node.on_pointer_enter = None;
+            node.on_pointer_leave = None;
+            node.on_key_down = None;
+            node.on_wheel = None;
             node.rect = Rect::ZERO;
             node.flags = NodeFlags::NONE;
             self.free.push(id.0);
@@ -675,6 +725,72 @@ impl UiTree {
         let root = self.root?;
         let root_rect = self.painted_rect(root)?;
         self.hit_test_inner(root, point, root_rect, Point::ZERO)
+    }
+
+    /// The ancestor chain under a painted point, root first.
+    ///
+    /// Routing needs the whole chain: bubbling, capture and "did this frame
+    /// change what is hovered" are all statements about ancestors, not just
+    /// about the leaf. A single `hit_test` result cannot express them, which
+    /// is why the old click path could only ever be "the leaf owns it".
+    #[must_use]
+    pub fn hit_chain(&self, point: Point) -> Vec<NodeId> {
+        let mut chain = Vec::new();
+        let Some(root) = self.root else {
+            return chain;
+        };
+        let root_rect = self.painted_rect(root).unwrap_or(Rect::new(
+            0.0,
+            0.0,
+            self.nodes[root.0].rect.width,
+            0.0,
+        ));
+        self.hit_chain_inner(root, point, root_rect, Point::ZERO, &mut chain);
+        chain
+    }
+
+    fn hit_chain_inner(
+        &self,
+        id: NodeId,
+        point: Point,
+        clip: Rect,
+        ancestor_scroll: Point,
+        chain: &mut Vec<NodeId>,
+    ) {
+        let Some(node) = self.get(id) else {
+            return;
+        };
+        let painted = Rect::new(
+            node.rect.x - ancestor_scroll.x,
+            node.rect.y - ancestor_scroll.y,
+            node.rect.width,
+            node.rect.height,
+        );
+        if !clip.contains(point) || !painted.contains(point) {
+            // The point misses this subtree entirely; it cannot be on the
+            // chain of anything inside it.
+            return;
+        }
+        chain.push(id);
+        let below = Point::new(
+            ancestor_scroll.x + node.scroll.x,
+            ancestor_scroll.y + node.scroll.y,
+        );
+        let child_clip = if node.style.clip {
+            clip.intersect(painted)
+        } else {
+            clip
+        };
+        // Reverse order: the last painted child wins, matching `hit_test`.
+        for &child in node.children.iter().rev() {
+            let before = chain.len();
+            self.hit_chain_inner(child, point, child_clip, below, chain);
+            if chain.len() > before {
+                // A deeper node claimed the point; the walk continues so the
+                // chain stays root-first, and siblings that missed stay out.
+                break;
+            }
+        }
     }
 
     fn hit_test_inner(

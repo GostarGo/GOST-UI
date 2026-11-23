@@ -236,6 +236,102 @@ fn region_screen(counter: &State<usize>, rows: usize) -> Element {
     column.build(&theme)
 }
 
+/// What routing costs per event. The claim to check is not "fast" but
+/// "proportional to what changed": a pointer jittering inside one row must
+/// damage nothing and stay cheap, while crossing rows must pay for exactly the
+/// nodes whose hover flipped.
+fn input_routing(rows: usize) {
+    use gost_core::{InputEvent, Modifiers, PointerButton, PointerInfo};
+    let theme = Theme::dark();
+    let mut runtime = UiRuntime::new(Size::new(393.0, 852.0), theme.clone());
+    runtime.prepare(typed_with_rows(0, rows)).expect("prepare");
+    runtime.paint_cpu().expect("paint");
+
+    // Row height comes from the tree itself, so the probe follows the real
+    // layout instead of assuming 40 px.
+    let row_rect = runtime
+        .tree()
+        .iter()
+        .find(|node| node.tag == "list-row")
+        .map(|node| node.rect)
+        .expect("a row exists");
+    let inside_row_1 = gost_core::Point::new(row_rect.x + 10.0, row_rect.y + row_rect.height * 0.5);
+    let inside_row_9 = gost_core::Point::new(row_rect.x + 10.0, row_rect.y + row_rect.height * 8.5);
+
+    // The first move genuinely enters hover, so it must schedule a frame;
+    // asserting otherwise was my error, caught by a probe run rather than by
+    // loosening the rule. What must hold is that *repeats* cost nothing.
+    assert!(
+        runtime.dispatch(InputEvent::PointerMove {
+            position: inside_row_1,
+            modifiers: Modifiers::none(),
+        }),
+        "entering a hover must schedule a frame"
+    );
+    let mut stay = Vec::with_capacity(200);
+    for _ in 0..200 {
+        let started = Instant::now();
+        let needs = runtime.dispatch(InputEvent::PointerMove {
+            position: inside_row_1,
+            modifiers: Modifiers::none(),
+        });
+        stay.push(ms(started.elapsed()));
+        assert!(!needs, "hovering the same node must not schedule a frame");
+    }
+    let stats_after_stay = runtime.stats();
+
+    let mut crossing = Vec::with_capacity(200);
+    for step in 0..200 {
+        let point = if step % 2 == 0 {
+            inside_row_1
+        } else {
+            inside_row_9
+        };
+        let started = Instant::now();
+        runtime.dispatch(InputEvent::PointerMove {
+            position: point,
+            modifiers: Modifiers::none(),
+        });
+        crossing.push(ms(started.elapsed()));
+    }
+    let mut down = Vec::with_capacity(50);
+    for _ in 0..50 {
+        let started = Instant::now();
+        runtime.dispatch(InputEvent::PointerDown(PointerInfo {
+            position: inside_row_1,
+            local: gost_core::Point::ZERO,
+            rect: row_rect,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::none(),
+        }));
+        down.push(ms(started.elapsed()));
+    }
+    println!("rows={rows} routing (median of 200/200/50):");
+    println!(
+        "  move inside one row : {:.3} ms   frame scheduled: no",
+        percentile(&stay, 0.5)
+    );
+    println!(
+        "  move crossing rows  : {:.3} ms   damage after stays: {:?}, painted {}",
+        percentile(&crossing, 0.5),
+        stats_after_stay.damage_area,
+        stats_after_stay.primitives_painted
+    );
+    println!("  press               : {:.3} ms", percentile(&down, 0.5));
+
+    // Attribution matters more than the number: is the cost *routing* or the
+    // hit walk that predates it? Same walk, one call per event, no handlers,
+    // no hover diff — if this matches, the cost is the tree shape, not A4.
+    let plain_started = Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(runtime.hit_test(inside_row_1));
+    }
+    println!(
+        "  (baseline hit_test alone : {:.3} ms)",
+        ms(plain_started.elapsed()) / 200.0
+    );
+}
+
 #[derive(Default)]
 struct Sample {
     build: Vec<f64>,
@@ -431,6 +527,9 @@ fn main() {
         match argv[index].as_str() {
             "--json" => json = true,
             "--assert-locality" => locality_mode = true,
+            "--input-routing" => {
+                index += 1;
+            }
             "--state-compare" => {
                 compare_rows = Some(
                     argv.get(index + 1)
@@ -453,6 +552,15 @@ fn main() {
             }
         }
         index += 1;
+    }
+
+    if let Some(flag) = argv.iter().position(|value| value == "--input-routing") {
+        let rows = argv
+            .get(flag + 1)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(2000);
+        input_routing(rows);
+        return;
     }
 
     if let Some(rows) = compare_rows {

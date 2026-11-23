@@ -100,20 +100,24 @@ Column::new().child(count.region({
 Целевой поток (статус каждого шага — правее):
 
 ```text
-event → mutate State              # A3, нет
-      → mark dirty nodes          # A2 частично: флаги есть, обход ещё полный
-      → rebuild dirty subtrees    # A1 сделано: sync пишет поля на месте
-      → layout (Taffy, только изменившиеся)   # A2, нет: дерево пересоздаётся
-      → scene build (display list)             # A2, нет: строится целиком
-      → renderer.paint(scene, damage)          # регион считается, но не
-                                               # используется для отбраковки
-      → present                                  # есть
+event → route (chain/capture/hover)  # A4 срез 2: UiRuntime::dispatch
+      → mutate State                 # A3 сделано: регион, а не весь экран
+      → mark dirty nodes             # A2 сделано: флаги стадий
+      → rebuild dirty subtrees       # A1 сделано: sync пишет поля на месте
+      → layout (Taffy, только изменившиеся)   # A2 сделано: TaffyTree живёт
+                                    # между кадрами; перешивание всё ещё O(детей
+                                    # грязного контейнера) — см. PERFORMANCE §8
+      → scene build (display list)   # строится целиком, но damage считается
+                                    # по узлам (A2c)
+      → renderer.paint(scene, damage)# отбраковка по региону работает (A2a/A2c)
+      → present                      # есть; режим выбирается без блокировки (ADR-023)
 ```
 
-Измеренная цена одного нажатия клавиши сегодня — в
-[PERFORMANCE](PERFORMANCE.md) §8: 0 новых узлов, 125 посещённых, 519
-переизмеренных листов текста, 100 перерисованных примитивов при регионе
-повреждения в 5.5% экрана.
+Измеренная цена одного нажатия клавиши — в [PERFORMANCE](PERFORMANCE.md) §8:
+0 новых узлов, 1 обновлённый, 9 переизмеренных листов, 4 перерисованных
+примитива. Цена одного события ввода (20 000 строк): 0.25 мс — столько же,
+сколько стоил и прежний одиночный hit-test; маршрутизация сверху ничего не
+добавила.
 
 - В простое кадров нет: `ControlFlow::Wait`.
 - Анимации/инерция скролла ставят deadline, а не постоянный RAF.
@@ -146,7 +150,9 @@ pub trait Renderer {
 - Один pipeline на категорию: rounded-rect/gradient, image, glyph.
 - Инстансы в одном вершинном буфере; атлас глифов R8 1024².
 - Никаких per-node буферов, никакого readback.
-- Surface: `wgpu::Surface`, `AutoVsync`; idle — без кадров.
+- Surface: `wgpu::Surface`; режим present выбирается `choose_present_mode` —
+  Mailbox, если поддерживается, иначе AutoVsync/Fifo. Причина в ADR-023:
+  vsync-режим умудрялся остановить событийный цикл целиком.
 
 Почему не OpenGL+Metal руками: см. [DECISIONS](DECISIONS.md).
 
@@ -181,9 +187,12 @@ Safe-area, DPI, reduced-motion и color-scheme — часть `gost-platform`.
   на элементе-владельце обработчика, отключённый контрол недостижим — см.
   ADR-021. Правило закреплено тестами `disabled_controls_are_not_reachable` и
   `each_control_contributes_exactly_one_tab_stop`.
+- Срез 2 (A4): маршрут событий — цепочка, capture между press и release,
+  enter/leave как разность цепочек, всплытие с `EventFlow::Stop`, роли
+  отключённых узлов пропускаются (ADR-022).
 - Чего ещё нет: focus scopes и trap для модалок, `tabindex`-порядок
-  (обход = порядок арены), capture/hover-события, IME-preedit и курсорные
-  операции, AT-клиентский e2e в CI (docs/CI.md §6).
+  (обход = порядок арены), IME-preedit и курсорные операции по кластерам,
+  AT-клиентский e2e в CI (docs/CI.md §6).
 
 ## 10. Ошибки и запреты
 

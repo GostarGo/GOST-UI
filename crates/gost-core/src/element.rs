@@ -9,6 +9,13 @@ use crate::paint::{Border, Paint, Shadow};
 use crate::path::IconData;
 use crate::style::{Align, FlexDirection, Justify, Position, Style, TextAlign, TextStyle, Weight};
 
+/// Routed pointer handler: it decides whether ancestors still see the event.
+pub type PointerDownHandler = Rc<dyn Fn(crate::event::PointerInfo) -> crate::event::EventFlow>;
+pub type PointerUpHandler = Rc<dyn Fn(crate::event::PointerInfo) -> crate::event::EventFlow>;
+pub type HoverHandler = Rc<dyn Fn() -> crate::event::EventFlow>;
+pub type KeyDownHandler =
+    Rc<dyn Fn(crate::event::Key, crate::event::Modifiers) -> crate::event::EventFlow>;
+pub type WheelHandler = Rc<dyn Fn(f32, crate::event::Modifiers) -> crate::event::EventFlow>;
 pub type ClickHandler = Rc<dyn Fn()>;
 pub type InputHandler = Rc<dyn Fn(&str)>;
 pub type ClickAtHandler = Rc<dyn Fn(Point, Rect)>;
@@ -85,6 +92,16 @@ pub struct Element {
     pub on_click_at: Option<ClickAtHandler>,
     pub on_pointer_move: Option<PointerMoveHandler>,
     pub on_input: Option<InputHandler>,
+    /// Routed handlers (see `crate::event::EventFlow`). Kept apart from the
+    /// legacy four above: those are "the control owns the click" handlers and
+    /// cannot express bubbling or cancellation, and rewriting their signature
+    /// would break every existing app for no gain.
+    pub on_pointer_down: Option<PointerDownHandler>,
+    pub on_pointer_up: Option<PointerUpHandler>,
+    pub on_pointer_enter: Option<HoverHandler>,
+    pub on_pointer_leave: Option<HoverHandler>,
+    pub on_key_down: Option<KeyDownHandler>,
+    pub on_wheel: Option<WheelHandler>,
     pub focusable: bool,
     pub disabled: bool,
     pub selected: bool,
@@ -125,6 +142,12 @@ impl Element {
             on_click_at: None,
             on_pointer_move: None,
             on_input: None,
+            on_pointer_down: None,
+            on_pointer_up: None,
+            on_pointer_enter: None,
+            on_pointer_leave: None,
+            on_key_down: None,
+            on_wheel: None,
             focusable: false,
             disabled: false,
             selected: false,
@@ -242,6 +265,65 @@ impl Element {
 
     pub fn on_input(mut self, handler: impl Fn(&str) + 'static) -> Self {
         self.on_input = Some(Rc::new(handler));
+        self
+    }
+
+    /// Routed press handler; return `EventFlow::Stop` to consume the press.
+    #[must_use]
+    pub fn on_pointer_down(
+        mut self,
+        handler: impl Fn(crate::event::PointerInfo) -> crate::event::EventFlow + 'static,
+    ) -> Self {
+        self.on_pointer_down = Some(Rc::new(handler));
+        self
+    }
+
+    #[must_use]
+    pub fn on_pointer_up(
+        mut self,
+        handler: impl Fn(crate::event::PointerInfo) -> crate::event::EventFlow + 'static,
+    ) -> Self {
+        self.on_pointer_up = Some(Rc::new(handler));
+        self
+    }
+
+    #[must_use]
+    pub fn on_pointer_enter(
+        mut self,
+        handler: impl Fn() -> crate::event::EventFlow + 'static,
+    ) -> Self {
+        self.on_pointer_enter = Some(Rc::new(handler));
+        self
+    }
+
+    #[must_use]
+    pub fn on_pointer_leave(
+        mut self,
+        handler: impl Fn() -> crate::event::EventFlow + 'static,
+    ) -> Self {
+        self.on_pointer_leave = Some(Rc::new(handler));
+        self
+    }
+
+    /// Keyboard handler. Focus scope rules keep it to the focused chain, so a
+    /// container that stops propagation is genuinely stopping the bubble and
+    /// not merely being in the way.
+    #[must_use]
+    pub fn on_key_down(
+        mut self,
+        handler: impl Fn(crate::event::Key, crate::event::Modifiers) -> crate::event::EventFlow
+        + 'static,
+    ) -> Self {
+        self.on_key_down = Some(Rc::new(handler));
+        self
+    }
+
+    #[must_use]
+    pub fn on_wheel(
+        mut self,
+        handler: impl Fn(f32, crate::event::Modifiers) -> crate::event::EventFlow + 'static,
+    ) -> Self {
+        self.on_wheel = Some(Rc::new(handler));
         self
     }
 
