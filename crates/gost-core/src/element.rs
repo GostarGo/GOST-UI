@@ -217,27 +217,31 @@ impl Element {
         self
     }
 
+    /// Attaches a click handler.
+    ///
+    /// This deliberately does NOT set `focusable`. It used to, which made
+    /// every clickable node — including decorative children inside a control —
+    /// a tab stop, and kept disabled controls reachable because nothing could
+    /// undo the implicit flag. Keyboard reachability is now decided
+    /// explicitly by the widget that owns the interaction: exactly one tab
+    /// stop per control (see `gost_widgets::interactive`).
     pub fn on_click(mut self, handler: impl Fn() + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
-        self.focusable = true;
         self
     }
 
     pub fn on_click_at(mut self, handler: impl Fn(Point, Rect) + 'static) -> Self {
         self.on_click_at = Some(Rc::new(handler));
-        self.focusable = true;
         self
     }
 
     pub fn on_pointer_move(mut self, handler: impl Fn(Point, Rect) + 'static) -> Self {
         self.on_pointer_move = Some(Rc::new(handler));
-        self.focusable = true;
         self
     }
 
     pub fn on_input(mut self, handler: impl Fn(&str) + 'static) -> Self {
         self.on_input = Some(Rc::new(handler));
-        self.focusable = true;
         self
     }
 

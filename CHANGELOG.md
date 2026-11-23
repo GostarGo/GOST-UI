@@ -7,6 +7,31 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versioning: [SemVer](ht
 
 ### Added
 
+- **A4, первый срез — клавиатурная достижимость.** `interactive(element,
+  role, disabled)` в виджетном слое: единственный таб-стоп на контрол, на
+  элементе, который владеет обработчиком. Роли проставляются централизованно
+  (`Switch`/`CheckBox`/`Radio`/`ListItem`), добавлены `Checkbox::disabled` и
+  `Radio::disabled` (полей не было вовсе).
+- Тесты: `disabled_controls_are_not_reachable`,
+  `each_control_contributes_exactly_one_tab_stop`,
+  `all_clickable_widgets_are_focusable`, `plain_rows_are_not_in_the_tab_order`,
+  `tab_order_walks_the_newly_focusable_widgets`; `rows_are_reachable_by_keyboard`
+  переведён из `#[ignore]` в активный.
+
+### Changed
+
+- **Breaking (alpha):** `Element::on_click`/`on_click_at`/`on_pointer_move`/
+  `on_input` больше НЕ устанавливают `focusable`. Неявное правило имело три
+  следствия: каждый кликабельный дочерний узел становился таб-стопом, включая
+  декоративные части внутри контрола; отключённый контрол оставался достижим
+  (флаг нечем было снять); и `disabled` рисовал серую оболочку поверх
+  фокусируемого виджета. Теперь достижимость — решение виджета, а не
+  побочный эффект регистрации обработчика. Миграция: код, полагавшийся на
+  неявность, должен вызвать `.focusable(true)` (или `interactive`) явно.
+  Обоснование и остаток долга — ADR-021.
+
+### Added
+
 - **A3 — явный реактивный слой.** `gost_runtime::State<T>` и
   `State::region(closure)`: приложение объявляет, какое поддерево живёт от
   какого значения, и изменение перезапускает только это замыкание. Никакого

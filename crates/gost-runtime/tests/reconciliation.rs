@@ -253,16 +253,20 @@ fn a_keystroke_in_a_form_reuses_the_whole_tree() {
     );
 }
 
-/// A real defect, recorded as a task rather than as a passing assertion:
-/// rows you can click but cannot reach with Tab. It is `#[ignore]`-d so it
-/// does not invert the meaning of red — enable it when `ListRow` becomes
-/// focusable (package A4) and it should pass.
+/// The rule, now enforced: anything a pointer user can activate, a keyboard
+/// user can reach. Before A4 clickable rows were skipped entirely by Tab —
+/// invisible to every counter, obvious to anyone without a mouse.
 #[test]
-#[ignore = "A4: ListRow is clickable but not focusable, so Tab skips it"]
 fn rows_are_reachable_by_keyboard() {
     let theme = Theme::dark();
-    let screen_with_rows =
-        List::rows(ITEMS, |item| item.id, |item| ListRow::new(item.title)).build(&theme);
+    // The claim is about *clickable* rows: a display row must stay out of the
+    // tab order (asserted separately below), so the fixture activates them.
+    let screen_with_rows = List::rows(
+        ITEMS,
+        |item| item.id,
+        |item| ListRow::new(item.title).on_click(|| {}),
+    )
+    .build(&theme);
     let mut runtime = UiRuntime::new(viewport(), theme);
     runtime.prepare(screen_with_rows).expect("prepare");
     let focusable_rows = runtime
@@ -274,5 +278,193 @@ fn rows_are_reachable_by_keyboard() {
     assert_eq!(
         focusable_rows, 3,
         "every clickable row must take keyboard focus"
+    );
+}
+
+/// Every clickable widget must be in the tab order, and disabled ones must
+/// not be. Asserted per widget type so a future widget that forgets
+/// `focusable` fails with its own name, not as a count mismatch.
+#[test]
+fn all_clickable_widgets_are_focusable() {
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .gap(6.0)
+        .child(Button::primary("кнопка"))
+        .child(gost_widgets::IconButton::new("+"))
+        .child(ListRow::new("строка").on_click(|| {}))
+        .child(gost_widgets::Toggle::new("флаг").on_change(|_| {}))
+        .child(gost_widgets::Checkbox::new("галка").on_change(|_| {}))
+        .child(gost_widgets::Radio::new("выбор").on_select(|| {}))
+        .build(&theme);
+
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("prepare");
+    runtime.paint_cpu().expect("paint");
+
+    let focusable: Vec<&str> = runtime
+        .tree()
+        .iter()
+        .filter(|node| node.focusable)
+        .map(|node| node.tag)
+        .collect();
+    // Named by the element that OWNS the handler, which is where the stop
+    // must live: Toggle puts its click target on the inner `toggle`, so the
+    // wrapper row is deliberately not a stop (an earlier draft of this list
+    // expected "toggle-row" and would have accepted two stops per control).
+    for expected in [
+        "button",
+        "icon-button",
+        "list-row",
+        "toggle",
+        "checkbox-row",
+        "radio-row",
+    ] {
+        assert!(
+            focusable.contains(&expected),
+            "{expected} is clickable but not focusable; tab order: {focusable:?}"
+        );
+    }
+    assert_eq!(
+        focusable.len(),
+        6,
+        "six controls must mean six stops, not {focusable:?}"
+    );
+}
+
+/// A display-only row must stay out of the tab order: making everything
+/// focusable is as hostile to keyboard users as making nothing focusable.
+#[test]
+fn plain_rows_are_not_in_the_tab_order() {
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .gap(6.0)
+        .child(ListRow::new("просто строка"))
+        .child(ListRow::new("кликабельная").on_click(|| {}))
+        .build(&theme);
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("prepare");
+    runtime.paint_cpu().expect("paint");
+    let rows: Vec<bool> = runtime
+        .tree()
+        .iter()
+        .filter(|node| node.tag == "list-row")
+        .map(|node| node.focusable)
+        .collect();
+    assert_eq!(
+        rows.iter().filter(|focusable| **focusable).count(),
+        1,
+        "exactly the clickable row should be tabbable, got {rows:?}"
+    );
+}
+
+/// Tab traversal must visit the newly focusable widgets in tree order and
+/// wrap, which is the property a keyboard user actually depends on.
+#[test]
+fn tab_order_walks_the_newly_focusable_widgets() {
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .gap(6.0)
+        .child(Button::primary("первая"))
+        .child(ListRow::new("вторая").on_click(|| {}))
+        .child(gost_widgets::Toggle::new("третья").on_change(|_| {}))
+        .build(&theme);
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("prepare");
+    runtime.paint_cpu().expect("paint");
+
+    let mut visited = Vec::new();
+    for _ in 0..4 {
+        assert!(runtime.focus_next(true), "tab must always move focus");
+        let tag = runtime
+            .tree()
+            .get(runtime.focused().expect("focused"))
+            .expect("node")
+            .tag;
+        visited.push(tag.to_string());
+    }
+    assert_eq!(
+        visited,
+        vec!["button", "list-row", "toggle", "button"],
+        "tab order must be tree order with exactly one stop per control, \
+         wrapping back to the first"
+    );
+}
+
+/// A disabled control must not be reachable. This is the property the old
+/// implicit `on_click => focusable` rule could never express: the flag was set
+/// by the handler and nothing cleared it when the widget was disabled, so a
+/// greyed-out switch stayed in the tab order and swallowed Enter presses.
+#[test]
+fn disabled_controls_are_not_reachable() {
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .gap(6.0)
+        .child(Button::primary("живая"))
+        .child(
+            gost_widgets::Toggle::new("выключенный")
+                .disabled(true)
+                .on_change(|_| {}),
+        )
+        .child(
+            gost_widgets::Checkbox::new("тоже выключен")
+                .disabled(true)
+                .on_change(|_| {}),
+        )
+        .build(&theme);
+
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("prepare");
+    runtime.paint_cpu().expect("paint");
+
+    let focusable: Vec<&str> = runtime
+        .tree()
+        .iter()
+        .filter(|node| node.focusable)
+        .map(|node| node.tag)
+        .collect();
+    assert_eq!(
+        focusable,
+        vec!["button"],
+        "only the enabled control may be tabbable"
+    );
+
+    // Tab must land on the live button and stay there, never on the disabled
+    // pair, however many presses the user makes.
+    for _ in 0..4 {
+        assert!(runtime.focus_next(true));
+        let tag = runtime
+            .tree()
+            .get(runtime.focused().expect("focused"))
+            .expect("node")
+            .tag;
+        assert_eq!(tag, "button", "a disabled control took focus");
+    }
+}
+
+/// Exactly one tab stop per control: the wrapper row and the inner switch must
+/// not both be reachable, which is what the first cut of A4 produced.
+#[test]
+fn each_control_contributes_exactly_one_tab_stop() {
+    let theme = Theme::dark();
+    let screen = Column::new()
+        .gap(6.0)
+        .child(gost_widgets::Toggle::new("флаг").on_change(|_| {}))
+        .child(gost_widgets::Checkbox::new("галка").on_change(|_| {}))
+        .build(&theme);
+    let mut runtime = UiRuntime::new(viewport(), theme);
+    runtime.prepare(screen).expect("prepare");
+    runtime.paint_cpu().expect("paint");
+
+    let stops = runtime.tree().iter().filter(|node| node.focusable).count();
+    assert_eq!(
+        stops,
+        2,
+        "two controls must mean two tab stops, got {stops}: {:?}",
+        runtime
+            .tree()
+            .iter()
+            .filter(|node| node.focusable)
+            .map(|node| node.tag)
+            .collect::<Vec<_>>()
     );
 }

@@ -16,6 +16,16 @@ use gost_core::{
     Role, Shadow, Style, TextAlign, TextStyle, Theme, Weight,
 };
 
+/// Makes an interactive element reachable by keyboard.
+///
+/// Kept in one place on purpose: `focusable` used to be set only on `Button`
+/// and `TextField`, so Tab skipped every toggle, checkbox, radio and list row
+/// that a mouse user could click — an accessibility gap that no counter
+/// reports and only a keyboard user notices.
+fn interactive(element: Element, role: Role, disabled: bool) -> Element {
+    element.role(role).focusable(!disabled)
+}
+
 pub trait Widget {
     fn build(&self, theme: &Theme) -> Element;
 }
@@ -802,6 +812,10 @@ impl Widget for Toggle {
             let next = !self.checked;
             switch = switch.on_click(move || handler(next));
         }
+        // One tab stop, on the element that owns the handler. Marking the row
+        // instead would give the control two stops and leave a disabled
+        // switch reachable.
+        switch = interactive(switch, Role::Switch, self.disabled);
 
         let mut row = Element::new("toggle-row")
             .width_full()
@@ -832,6 +846,7 @@ impl Widget for Toggle {
 pub struct Checkbox {
     label: String,
     checked: bool,
+    disabled: bool,
     on_change: Option<BoolChangeHandler>,
 }
 
@@ -840,12 +855,20 @@ impl Checkbox {
         Self {
             label: label.into(),
             checked: false,
+            disabled: false,
             on_change: None,
         }
     }
 
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+
+    /// A disabled control must not be reachable: `interactive` needs the flag
+    /// rather than a hardcoded `false`, which is how it ended up lying.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -901,13 +924,14 @@ impl Widget for Checkbox {
             let handler = Rc::clone(handler);
             row = row.on_click(move || handler(next));
         }
-        row
+        interactive(row, Role::CheckBox, self.disabled)
     }
 }
 
 pub struct Radio {
     label: String,
     selected: bool,
+    disabled: bool,
     on_select: Option<ClickHandler>,
 }
 
@@ -916,12 +940,18 @@ impl Radio {
         Self {
             label: label.into(),
             selected: false,
+            disabled: false,
             on_select: None,
         }
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -971,7 +1001,7 @@ impl Widget for Radio {
             let handler = Rc::clone(handler);
             row = row.on_click(move || handler());
         }
-        row
+        interactive(row, Role::Radio, self.disabled)
     }
 }
 
@@ -1206,9 +1236,16 @@ impl Widget for ListRow {
         if let Some(trailing) = &self.trailing {
             row = row.child(trailing.build(theme));
         }
+        let clickable = self.on_click.is_some();
         if let Some(handler) = &self.on_click {
             let handler = Rc::clone(handler);
             row = row.on_click(move || handler());
+        }
+        // A row that can be clicked must be reachable without a mouse; a plain
+        // display row stays out of the tab order rather than being noise.
+        let mut row = row.role(Role::ListItem);
+        if clickable {
+            row = row.focusable(true);
         }
         row
     }
@@ -1538,7 +1575,7 @@ impl Widget for IconButton {
             let handler = Rc::clone(handler);
             button = button.on_click(move || handler());
         }
-        button
+        interactive(button, Role::Button, false)
     }
 }
 

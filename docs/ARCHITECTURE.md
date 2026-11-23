@@ -172,9 +172,18 @@ Safe-area, DPI, reduced-motion и color-scheme — часть `gost-platform`.
 
 ## 9. Доступность
 
-- `AccessKit` adapter на native; ARIA-снимок на web.
-- Роли, имена, состояния (`disabled/checked/selected`) — в `Node`.
-- Фокус-порядок из дерева, `focus-visible` — из платформы.
+- AccessKit-мост на native (`feature = "accessibility"`), ARIA-снимок на web.
+- Роли, имена, состояния (`disabled/checked/selected/focused`) читаются из
+  `Node`; координаты отдаются в **написанном** пространстве
+  (`UiTree::painted_rect`), иначе screen reader указывает на место, где виджет
+  уже не рисуется после скролла.
+- Клавиатурная достижимость (A4, первый срез): один таб-стоп на контрол, стоп
+  на элементе-владельце обработчика, отключённый контрол недостижим — см.
+  ADR-021. Правило закреплено тестами `disabled_controls_are_not_reachable` и
+  `each_control_contributes_exactly_one_tab_stop`.
+- Чего ещё нет: focus scopes и trap для модалок, `tabindex`-порядок
+  (обход = порядок арены), capture/hover-события, IME-preedit и курсорные
+  операции, AT-клиентский e2e в CI (docs/CI.md §6).
 
 ## 10. Ошибки и запреты
 
