@@ -141,6 +141,28 @@ impl Scene {
         });
     }
 
+    /// Appends a primitive attributed to `id` with an explicit clip region.
+    ///
+    /// `push_for_node` cannot recover a viewport (it runs after the walk), so
+    /// it records `clip: None` and damages conservatively. Clip operations do
+    /// know their region, and getting it right is what lets a scrolling
+    /// container damage its viewport instead of the whole surface.
+    fn push_clipped(
+        &mut self,
+        primitive: Primitive,
+        id: gost_core::NodeId,
+        clip: Option<gost_core::Rect>,
+    ) {
+        let start = self.primitives.len();
+        self.primitives.push(primitive);
+        self.node_ranges.push(NodeRange {
+            id,
+            start,
+            end: self.primitives.len(),
+            clip,
+        });
+    }
+
     /// Conservative damage rectangle between two scenes.
     ///
     /// Comparison is keyed by node, not by position in the primitive list: an
@@ -152,6 +174,146 @@ impl Scene {
     ///
     /// A primitive without bounds (clip push/pop) still widens the result to
     /// `Full`, because the clip stack changes pixels far from the node.
+    /// Damage limited to a caller-supplied candidate set.
+    ///
+    /// Returns `None` whenever it cannot vouch for the fast path, and the
+    /// caller must then run the full `damage_from`. That shape is deliberate:
+    /// the danger here is not a slow frame but a *missing* one — the exact
+    /// defect class A2a found by pixel comparison (ghost pixels where an
+    /// unchanged-looking node had in fact moved).
+    ///
+    /// Trust conditions, all cheap:
+    /// - both scenes must carry keyed ranges (positional scenes are rare and
+    ///   stay on the full path);
+    /// - the range lists must pair up: same count, same owning node in the
+    ///   same order. Any structural change disqualifies the fast path;
+    /// - a pair whose slice lengths differ is treated as changed regardless
+    ///   of the candidate set, because content that grew or shrank cannot be
+    ///   skipped.
+    ///
+    /// What the *caller* must guarantee, and cannot be checked here: every
+    /// node whose primitives could differ this frame is in `candidates`.
+    /// Painting, geometry, clip, scroll, focus-ring and caret changes all
+    /// count. `UiRuntime` maintains that set; `gost-runtime/tests/culling.rs`
+    /// and `scroll.rs` are the safety net.
+    pub fn damage_from_changed(
+        &self,
+        previous: &Scene,
+        candidates: &std::collections::HashSet<gost_core::NodeId>,
+    ) -> Option<Damage> {
+        if self.node_ranges.is_empty() || previous.node_ranges.is_empty() {
+            return None;
+        }
+        if self.node_ranges.len() != previous.node_ranges.len() {
+            return None;
+        }
+
+        let mut damage: Option<Rect> = None;
+        let mut any_changed = false;
+
+        for (now, before) in self.node_ranges.iter().zip(previous.node_ranges.iter()) {
+            if now.id != before.id || now.clip != before.clip {
+                // Ownership or clipping moved: the pairing argument no longer
+                // holds, so nothing above this line can be trusted either.
+                return None;
+            }
+            let lengths_differ = (now.end - now.start) != (before.end - before.start);
+            let is_candidate = candidates.contains(&now.id) || lengths_differ;
+            if !is_candidate {
+                continue;
+            }
+
+            let current_slice = &self.primitives[now.start..now.end];
+            let previous_slice = &previous.primitives[before.start..before.end];
+            if current_slice == previous_slice {
+                continue;
+            }
+            any_changed = true;
+            if Self::contribute_range(current_slice, now.clip, &mut damage).is_none() {
+                return Some(Damage::Full);
+            }
+            if Self::contribute_range(previous_slice, before.clip, &mut damage).is_none() {
+                return Some(Damage::Full);
+            }
+        }
+
+        if !any_changed {
+            return Some(Damage::None);
+        }
+        Some(match damage {
+            Some(rect) => Damage::Rect(rect),
+            None => Damage::None,
+        })
+    }
+
+    /// Unions the clipped bounds of a slice into `damage`.
+    ///
+    /// Returns `None` when a primitive carries no measurable bounds (a clip
+    /// op), which the callers must read as "widen to full" rather than "no
+    /// area". Shared by the full and the selective path so the two cannot
+    /// drift apart in the one place where drift means ghost pixels.
+    fn contribute_range(
+        primitives: &[Primitive],
+        clip: Option<gost_core::Rect>,
+        damage: &mut Option<Rect>,
+    ) -> Option<()> {
+        for (index, primitive) in primitives.iter().enumerate() {
+            // Clip operations first, and by variant. They draw no pixels and
+            // deliberately report no bounds - that is also what stops the
+            // culling in `draw_scene` from dropping them and breaking the clip
+            // stack, so `bounds()` must stay `None` and the rule cannot be
+            // written as "no bounds means widen the damage".
+            //
+            // That rule used to exist, and it made every scrolling ScrollView
+            // damage the whole surface.
+            match primitive {
+                Primitive::PushClip { rect, .. } => {
+                    let region = match clip {
+                        Some(viewport) => {
+                            let inside = rect.intersect(viewport);
+                            if inside.width <= 0.0 || inside.height <= 0.0 {
+                                continue;
+                            }
+                            inside
+                        }
+                        None => *rect,
+                    };
+                    *damage = Some(match *damage {
+                        Some(existing) => existing.union(region),
+                        None => region,
+                    });
+                    continue;
+                }
+                Primitive::PopClip => {
+                    // The region it releases was named by the matching
+                    // `PushClip`. If no push exists in this range and the
+                    // range carries no clip, the release belongs to an
+                    // enclosing stack we cannot account for here: keep the
+                    // conservative answer for that case only.
+                    if clip.is_none()
+                        && !primitives[..index]
+                            .iter()
+                            .any(|earlier| matches!(earlier, Primitive::PushClip { .. }))
+                    {
+                        return None;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+
+            // `None` here means the primitive is scrolled entirely out of its
+            // viewport: measurable area, but not this frame's.
+            if let Some(bounds) = clip_damage(primitive, clip) {
+                *damage = Some(match *damage {
+                    Some(existing) => existing.union(bounds),
+                    None => bounds,
+                });
+            }
+        }
+        Some(())
+    }
+
     pub fn damage_from(&self, previous: &Scene) -> Damage {
         if self.node_ranges.is_empty() || previous.node_ranges.is_empty() {
             return self.damage_from_positional(previous);
@@ -166,12 +328,6 @@ impl Scene {
 
         let mut damage: Option<Rect> = None;
         let mut changed = false;
-        let contribute = |rect: Rect, damage: &mut Option<Rect>| {
-            *damage = Some(match *damage {
-                Some(existing) => existing.union(rect),
-                None => rect,
-            });
-        };
 
         for (id, ranges) in &current {
             let primitives_changed = match old.get(id) {
@@ -193,28 +349,26 @@ impl Scene {
             }
             changed = true;
             for range in ranges {
-                for primitive in &self.primitives[range.start..range.end] {
-                    match clip_damage(primitive, range.clip) {
-                        Some(bounds) => contribute(bounds, &mut damage),
-                        // Nothing to contribute: the primitive is scrolled out
-                        // of its viewport. A clip operation is the one case
-                        // that must instead widen the damage, so it is checked
-                        // before treating None as "no area".
-                        None if primitive.bounds().is_none() => return Damage::Full,
-                        None => {}
-                    }
+                if Self::contribute_range(
+                    &self.primitives[range.start..range.end],
+                    range.clip,
+                    &mut damage,
+                )
+                .is_none()
+                {
+                    return Damage::Full;
                 }
             }
             if let Some(previous_ranges) = old.get(id) {
                 for range in previous_ranges {
-                    for primitive in &previous.primitives[range.start..range.end] {
-                        match clip_damage(primitive, range.clip) {
-                            Some(bounds) => contribute(bounds, &mut damage),
-                            None if primitive.bounds().is_none() => {
-                                return Damage::Full;
-                            }
-                            None => {}
-                        }
+                    if Self::contribute_range(
+                        &previous.primitives[range.start..range.end],
+                        range.clip,
+                        &mut damage,
+                    )
+                    .is_none()
+                    {
+                        return Damage::Full;
                     }
                 }
             }
@@ -228,14 +382,14 @@ impl Scene {
             }
             changed = true;
             for range in ranges {
-                for primitive in &previous.primitives[range.start..range.end] {
-                    match clip_damage(primitive, range.clip) {
-                        Some(bounds) => contribute(bounds, &mut damage),
-                        None if primitive.bounds().is_none() => {
-                            return Damage::Full;
-                        }
-                        None => {}
-                    }
+                if Self::contribute_range(
+                    &previous.primitives[range.start..range.end],
+                    range.clip,
+                    &mut damage,
+                )
+                .is_none()
+                {
+                    return Damage::Full;
                 }
             }
         }
@@ -572,11 +726,33 @@ fn walk(
         });
     }
 
+    // The region a clip confines, expressed in the coordinate space damage is
+    // computed in: this node's own rect, cut down by the viewport it is
+    // painted inside. Both halves of the pair must use it, and both must be
+    // attributed to this node: previously the push was appended outside any
+    // node range while the pop was attributed, which made the pairing check
+    // below fail and turned every scroll into a full-surface damage.
+    let clip_region = match clip {
+        Some(viewport) => {
+            let inside = viewport.intersect(rect);
+            if inside.width > 0.0 && inside.height > 0.0 {
+                Some(inside)
+            } else {
+                Some(rect)
+            }
+        }
+        None => Some(rect),
+    };
+
     if node.style.clip {
-        scene.push(Primitive::PushClip {
-            rect,
-            radius: node.style.radius,
-        });
+        scene.push_clipped(
+            Primitive::PushClip {
+                rect,
+                radius: node.style.radius,
+            },
+            node.id,
+            clip_region,
+        );
     }
 
     if let Some(icon) = &node.icon {
@@ -629,15 +805,6 @@ fn walk(
     }
 
     if node.style.clip {
-        // Attributed to this node: a clip is its own contribution, and a
-        // change here must damage the region its children paint into.
-        let start = scene.primitives.len();
-        scene.push(Primitive::PopClip);
-        scene.node_ranges.push(NodeRange {
-            id,
-            start,
-            end: scene.primitives.len(),
-            clip,
-        });
+        scene.push_clipped(Primitive::PopClip, node.id, clip_region);
     }
 }

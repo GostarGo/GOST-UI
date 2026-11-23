@@ -109,7 +109,8 @@ event → route (chain/capture/hover)  # A4 срез 2: UiRuntime::dispatch
                                     # грязного контейнера) — см. PERFORMANCE §8
       → scene build (display list)   # строится целиком, но damage считается
                                     # по узлам (A2c)
-      → renderer.paint(scene, damage)# отбраковка по региону работает (A2a/A2c)
+      → renderer.paint(scene, damage)# отбраковка по региону работает (A2a/A2c),
+                                    # сверка damage — по кандидатам (ADR-025)
       → present                      # есть; режим выбирается без блокировки (ADR-023)
 ```
 

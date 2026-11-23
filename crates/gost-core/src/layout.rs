@@ -309,7 +309,14 @@ impl LayoutEngine {
             let moved = node.rect != rect;
             if moved {
                 self.counts.nodes_changed += 1;
+                // A node that moved must be repainted, and marking it here is
+                // how the runtime's damage fast path learns about it without a
+                // second list to keep in sync: `apply` already visits exactly
+                // the nodes whose rect differs, and PAINT is read after layout
+                // and before the scene pass clears it. "Four nodes moved out of
+                // 8000" must not degrade into "recompare all 8000".
                 node.rect = rect;
+                node.flags.insert(NodeFlags::PAINT);
             }
             // Cleared here instead of in a second pass over the whole tree:
             // the observer must not add an O(n) traversal of its own.

@@ -162,6 +162,13 @@ fn handlers_eq<T: ?Sized>(current: &Option<Rc<T>>, next: &Option<Rc<T>>) -> bool
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
+    /// Nodes whose paint-time scroll offset changed. Tracked apart from
+    /// `updated` because a scroll step changes no node's own content yet
+    /// changes every visible primitive below it, so damage must be recomputed
+    /// in full. The runtime learned this the hard way:
+    /// `scroll_frame_equals_full_repaint_pixel_for_pixel` failed against a
+    /// fast path that only knew about `set_scroll`.
+    pub scrolled: usize,
     /// Existing nodes whose fields were written in place.
     pub updated: usize,
     /// Nodes constructed from a new `Element`.
@@ -519,6 +526,7 @@ impl UiTree {
         }
         if scroll_changed {
             node.scroll = scroll;
+            report.scrolled += 1;
         }
         if region_changed {
             node.flags.insert(NodeFlags::BUILD);

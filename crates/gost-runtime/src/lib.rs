@@ -88,6 +88,13 @@ pub struct UiRuntime {
     focus: Option<gost_core::NodeId>,
     /// Generation of the focused slot; a recycled slot is not the same node.
     focus_generation: u32,
+    /// Focus used when the current scene was built: a focus change adds or
+    /// removes the focus-ring primitive, and both sides need repainting.
+    scene_focus: Option<NodeId>,
+    /// Set when something happened that the candidate set cannot express
+    /// cheaply (a scroll step, moved geometry) and damage must be recomputed
+    /// in full.
+    damage_full: bool,
     /// Focused node to restore when the innermost modal scope goes away.
     scope_return: Vec<(NodeId, u32)>,
     /// Editing state per arena slot, tagged with the slot generation.
@@ -131,6 +138,8 @@ impl UiRuntime {
             pending_damage: Damage::Full,
             focus: None,
             focus_generation: 0,
+            scene_focus: None,
+            damage_full: false,
             scope_return: Vec::new(),
             inputs: Vec::new(),
             hovered: Vec::new(),
@@ -169,14 +178,32 @@ impl UiRuntime {
     }
 
     /// Stores a scroll offset; returns false for a stale or unknown node.
+    /// Paint-time scroll for a node.
+    ///
+    /// A scroll step moves every visible primitive inside the subtree, so the
+    /// candidate set would have to name all of them; the frame is flagged for
+    /// a full damage recomputation instead, which costs one comparison pass
+    /// and yields exactly the viewport-sized region (measured in A2d).
     pub fn set_scroll(&mut self, id: NodeId, x: f32, y: f32) -> bool {
         if !self.tree.is_alive(id) {
             return false;
         }
-        let state = self.touch_state(id);
-        state.scroll_x = x;
-        state.scroll_y = y;
-        true
+        let changed = {
+            let state = self.touch_state(id);
+            let was_different = state.scroll_x != x || state.scroll_y != y;
+            state.scroll_x = x;
+            state.scroll_y = y;
+            was_different
+        };
+        if changed {
+            // See the doc above: a real scroll step invalidates the candidate
+            // set for the whole subtree, so damage is recomputed in full.
+            // An unchanged offset must NOT do that, or a screen that sets
+            // scroll every frame would pay the full diff forever.
+            self.damage_full = true;
+            self.mark_paint(id);
+        }
+        changed
     }
 
     /// Returns the state slot for a live node, resetting it when the slot has
@@ -253,6 +280,13 @@ impl UiRuntime {
         self.stats.handlers_replaced = report.handlers_replaced;
         self.stats.new_nodes = self.tree.len().saturating_sub(arena_before);
         self.stats.dropped_nodes = report.dropped;
+        if report.scrolled > 0 {
+            // A description-driven scroll (`Element::scroll`, what `ScrollView`
+            // emits) never goes through `set_scroll`, so without this signal
+            // the fast damage path would skip the subtree whose primitives all
+            // moved. Found by a pixel-parity test, not by reading the code.
+            self.damage_full = true;
+        }
         if self.focus.is_some() {
             // Keep focus when the same arena slot still holds the same widget.
             let still_valid = self.focus.is_some_and(|id| {
@@ -337,10 +371,42 @@ impl UiRuntime {
         self.stats.measured_leaves = counts.measured_leaves;
         self.stats.layout_nodes_written = counts.nodes_written;
         self.stats.layout_nodes_changed = counts.nodes_changed;
+        // Candidates must be read BEFORE the scene pass clears the flags it
+        // is built from: after `rebuild_scene` every PAINT bit is gone and the
+        // information would be lost.
+        let mut candidates: std::collections::HashSet<NodeId> = self
+            .tree
+            .iter()
+            .filter(|node| node.flags.contains(gost_core::NodeFlags::PAINT))
+            .map(|node| node.id)
+            .collect();
+        if self.scene_focus != self.focus {
+            for id in [self.scene_focus, self.focus].into_iter().flatten() {
+                candidates.insert(id);
+            }
+        }
+        // Moving geometry arrives in the candidate set by itself: the layout
+        // pass marks PAINT on every node whose rect it rewrote, and that bit
+        // is read here. What cannot be expressed that way is a paint-time
+        // scroll, which moves descendants' *primitives* while leaving their
+        // layout rects alone - hence the explicit `damage_full`.
+        let geometry_moved = self.damage_full;
+        self.damage_full = false;
+
         self.rebuild_scene();
-        self.pending_damage = previous
-            .map(|previous| self.scene.damage_from(&previous))
-            .unwrap_or(Damage::Full);
+        self.scene_focus = self.focus;
+        self.pending_damage = match previous {
+            None => Damage::Full,
+            Some(previous) => {
+                if geometry_moved {
+                    self.scene.damage_from(&previous)
+                } else {
+                    self.scene
+                        .damage_from_changed(&previous, &candidates)
+                        .unwrap_or_else(|| self.scene.damage_from(&previous))
+                }
+            }
+        };
         self.stats.full_damage = self.pending_damage == Damage::Full;
         self.stats.damage_area = match self.pending_damage {
             Damage::Full => gost_core::FrameStats::viewport_damage_area(self.viewport),
@@ -612,7 +678,15 @@ impl UiRuntime {
                 else {
                     continue;
                 };
-                let element = (build)();
+                let mut element = (build)();
+                // The closure returns an ordinary element; the binding that
+                // made this node a region belongs to the node, not to one
+                // description. Without re-attaching it the first application
+                // would clear `node.region` (sync writes the description's
+                // fields, and the fresh element has none) and the region could
+                // never fire a second time. Caught by a pixel-parity test:
+                // the screen kept showing the value from step 1.
+                element.region = self.tree.get(node_id).and_then(|node| node.region.clone());
                 let node_report = self.tree.sync_node(node_id, element);
                 report.updated += node_report.updated;
                 report.built += node_report.built;
@@ -651,10 +725,7 @@ impl UiRuntime {
     /// the published cost of `damage_from` include work the real frame does
     /// not do.
     pub fn damage_for_probe(&mut self) -> gost_render::Damage {
-        let previous = self
-            .previous_scene
-            .take()
-            .unwrap_or_default();
+        let previous = self.previous_scene.take().unwrap_or_default();
         let damage = self.scene.damage_from(&previous);
         self.previous_scene = Some(previous);
         damage

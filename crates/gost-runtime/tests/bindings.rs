@@ -340,3 +340,61 @@ fn restage_is_cheap_when_nothing_changed() {
     );
     assert_eq!(after.primitives_painted, 0, "nothing to repaint");
 }
+
+/// A region must be able to fire more than once.
+///
+/// The first cut of `apply_regions` cleared the node's binding as a side
+/// effect of syncing the closure's result: the closure returns an ordinary
+/// element with no `region` field, and sync writes the description's fields
+/// onto the node — so after one application the node stopped being a region
+/// forever. Every test in this file applied its region exactly once, so all of
+/// them stayed green while the mechanism was broken for everything after the
+/// first change. The pixel-parity suite (`damage_parity.rs`) found it by
+/// comparing a six-step region screen against a re-described reference.
+#[test]
+fn a_region_fires_on_every_change_not_only_the_first() {
+    let value = State::new(0i32);
+    let screen = |value: &State<i32>| {
+        let probe = value.clone();
+        let theme = Theme::dark();
+        Column::new()
+            .gap(6.0)
+            .child(value.region(move || {
+                let theme = Theme::dark();
+                Column::new()
+                    .child(Text::new(format!("шаг {}", probe.get())))
+                    .build(&theme)
+            }))
+            .child(ListRow::new("под регионом"))
+            .build(&theme)
+    };
+
+    let mut runtime = UiRuntime::new(viewport(), Theme::dark());
+    runtime.prepare(screen(&value)).expect("first");
+    runtime.paint_cpu().expect("paint");
+
+    for step in 1..=5 {
+        value.set(step);
+        assert_eq!(
+            runtime.apply_regions(),
+            1,
+            "region must still be registered at step {step}"
+        );
+        runtime.restage().expect("restage");
+        runtime.paint_cpu().expect("paint");
+        let shown = runtime
+            .tree()
+            .iter()
+            .find(|node| {
+                node.text
+                    .as_ref()
+                    .is_some_and(|content| content.text.starts_with("шаг"))
+            })
+            .expect("the region's label");
+        assert_eq!(
+            shown.text.as_ref().map(|content| content.text.clone()),
+            Some(format!("шаг {step}")),
+            "step {step} did not reach the tree"
+        );
+    }
+}

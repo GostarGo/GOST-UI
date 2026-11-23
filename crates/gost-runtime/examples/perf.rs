@@ -402,10 +402,11 @@ fn typing_cost(rows: usize) {
 
     println!("rows={rows} editing one character:");
     println!(
-        "  runtime editing     : {:>6.2} ms  built={} written={} measured={} painted={}",
+        "  runtime editing     : {:>6.2} ms  built={} written={} changed={} measured={} painted={}",
         percentile(&times, 0.5),
         stats.built_nodes,
         stats.layout_nodes_written,
+        stats.layout_nodes_changed,
         stats.measured_leaves,
         stats.primitives_painted
     );
@@ -464,7 +465,7 @@ fn typing_cost(rows: usize) {
         std::hint::black_box(runtime.damage_for_probe());
     }
     println!(
-        "  damage diff alone   : {:.2} ms per pass",
+        "  damage diff (full)  : {:.2} ms per pass  <- what the fast path avoids",
         ms(damage_started.elapsed()) / 20.0
     );
     let paint_started = Instant::now();
