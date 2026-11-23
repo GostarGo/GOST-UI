@@ -645,9 +645,19 @@ impl UiRuntime {
     }
 
     /// Recomputes damage against the previous scene, for measurement only.
+    ///
+    /// Takes the previous scene rather than cloning it: the frame path hands
+    /// ownership over, and a clone here (0.34 ms measured) would have made
+    /// the published cost of `damage_from` include work the real frame does
+    /// not do.
     pub fn damage_for_probe(&mut self) -> gost_render::Damage {
-        let previous = self.previous_scene.clone().unwrap_or_default();
-        self.scene.damage_from(&previous)
+        let previous = self
+            .previous_scene
+            .take()
+            .unwrap_or_default();
+        let damage = self.scene.damage_from(&previous);
+        self.previous_scene = Some(previous);
+        damage
     }
 
     /// Exposes the scene pass for measurement (see `perf --typing`). Not part
