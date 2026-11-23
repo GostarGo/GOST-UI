@@ -661,6 +661,7 @@ pub struct TextField {
     value: String,
     placeholder: String,
     focused: bool,
+    disabled: bool,
     password: bool,
     height: f32,
     on_change: Option<TextChangeHandler>,
@@ -672,6 +673,7 @@ impl TextField {
             value: String::new(),
             placeholder: placeholder.into(),
             focused: false,
+            disabled: false,
             password: false,
             height: 46.0,
             on_change: None,
@@ -685,6 +687,13 @@ impl TextField {
 
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// A disabled field must not be reachable: `interactive` is what makes
+    /// that true for the rest of the widget set, and here it is the same rule.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -728,7 +737,12 @@ impl Widget for TextField {
             .background(theme.colors.inset)
             .radius(13.0)
             .role(Role::TextInput)
-            .focusable(true)
+            .focusable(!self.disabled)
+            .disabled(self.disabled)
+            // The seed is what lets the runtime tell "the app set the value"
+            // from "the user typed into it"; without it every re-describe
+            // would reset the caret the user parked mid-text.
+            .text_input(self.value.clone())
             .child(
                 Element::new("text-field-value")
                     .font(TextStyle::new(14.0).weight(Weight::Medium).color(color))
@@ -742,7 +756,13 @@ impl Widget for TextField {
             let handler = Rc::clone(handler);
             field = field.on_input(move |text| handler(text));
         }
-        field
+        if self.disabled {
+            // Same visual contract as the rest of the widget set: a disabled
+            // control is dimmed, not merely unclickable.
+            field.opacity(0.45)
+        } else {
+            field
+        }
     }
 }
 
@@ -2008,6 +2028,12 @@ impl Dialog {
 impl Widget for Dialog {
     fn build(&self, theme: &Theme) -> Element {
         let mut dialog = Element::new("dialog")
+            // Two things a modal must say about itself: what it is (role, for
+            // assistive technology) and that it owns the keyboard (scope).
+            // Without the scope Tab walks straight out into the screen behind,
+            // which is a picture of a modal rather than a modal.
+            .role(Role::Dialog)
+            .focus_scope(true)
             .width(self.width)
             .column()
             .gap(0.0)

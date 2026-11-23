@@ -551,7 +551,13 @@ impl<A: PlatformApp> Handler<A> {
 
     #[cfg(all(target_os = "android", feature = "game-activity"))]
     fn sync_ime(&mut self) {
-        let wants = self.app.wants_ime();
+        // The tree decides by default: focus lands on an editable field, the
+        // OS input method must follow. An app-level `wants_ime` stays as an
+        // override for the non-standard case (a custom key pad), because the
+        // alternative is every app re-implementing focus tracking to get an
+        // on-screen keyboard at all - and forgetting it is invisible until
+        // somebody tries to type on a phone.
+        let wants = self.runtime.focus_is_editable() || self.app.wants_ime();
         if wants == self.ime_allowed {
             return;
         }
@@ -928,6 +934,16 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                     ElementState::Released => InputEvent::PointerUp(info),
                 };
                 if self.runtime.dispatch(event) {
+                    self.update();
+                }
+            }
+            WindowEvent::Ime(Ime::Preedit(text, _cursor)) => {
+                // Composition text goes to the runtime, which paints it at
+                // the caret without committing it. Ignoring this event is how
+                // CJK and accented input become invisible mid-edit: the user
+                // sees nothing until they press space, and half-typed
+                // composition cannot be cancelled because it was never shown.
+                if self.runtime.set_preedit(&text) {
                     self.update();
                 }
             }

@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod input;
 pub mod state;
 
 use std::path::Path;
@@ -16,6 +17,7 @@ use gost_core::{Element, EventFlow, InputEvent, LayoutEngine, NodeId, Theme};
 use gost_render::{Damage, Renderer, Scene, build_scene};
 use gost_render_cpu::{CpuRenderer, RenderError};
 use gost_text::FontRegistry;
+pub use input::{CaretMotion, InputState};
 pub use state::State;
 
 #[derive(Debug)]
@@ -86,6 +88,13 @@ pub struct UiRuntime {
     focus: Option<gost_core::NodeId>,
     /// Generation of the focused slot; a recycled slot is not the same node.
     focus_generation: u32,
+    /// Focused node to restore when the innermost modal scope goes away.
+    scope_return: Vec<(NodeId, u32)>,
+    /// Editing state per arena slot, tagged with the slot generation.
+    ///
+    /// Not part of `NodeState`, which is `Copy` and copied around the frame:
+    /// a `String` in there would be an allocation per node per frame.
+    inputs: Vec<Option<(u32, crate::input::InputState)>>,
     /// Hit chain currently under the pointer, in painted order.
     hovered: Vec<NodeId>,
     /// Node that received the current press.
@@ -122,6 +131,8 @@ impl UiRuntime {
             pending_damage: Damage::Full,
             focus: None,
             focus_generation: 0,
+            scope_return: Vec::new(),
+            inputs: Vec::new(),
             hovered: Vec::new(),
             pressed: None,
             captured: None,
@@ -264,6 +275,9 @@ impl UiRuntime {
                 self.focus_generation = restored.map_or(0, |id| self.tree.generation(id));
             }
         }
+        self.seed_inputs();
+        self.manage_scopes();
+        self.seed_inputs();
         self.collect_regions();
         self.restage_inner()
     }
@@ -276,15 +290,47 @@ impl UiRuntime {
     /// `describe + sync + scene` over all nodes (ADR-019 measures 9.6 ms of
     /// that at 2 000 rows).
     pub fn restage(&mut self) -> Result<(), RuntimeError> {
+        // A restage describes nothing, and the stats must say so. Without this
+        // the counters kept reporting the last full describe (found twice now:
+        // once in `apply_regions`, once here) and a locality gate could stay
+        // green while per-frame work grew.
+        self.stats.built_nodes = 0;
+        self.stats.rebuilt_nodes = 0;
+        self.stats.handlers_replaced = 0;
+        self.stats.new_nodes = 0;
+        self.stats.dropped_nodes = 0;
         self.restage_inner()
     }
 
     fn restage_inner(&mut self) -> Result<(), RuntimeError> {
         let previous = self.previous_scene.take();
-        self.layout
-            .layout(&mut self.tree, self.viewport, self.fonts.as_ref())
-            .map_err(RuntimeError::Layout)?;
-        let counts = self.layout.counts();
+        let mut skipped = false;
+        if self.tree.has_layout_work() {
+            self.layout
+                .layout(&mut self.tree, self.viewport, self.fonts.as_ref())
+                .map_err(RuntimeError::Layout)?;
+        } else {
+            // Nothing geometrically pending: keep the rects from last time and
+            // report zero, so a paint-only frame is visible as such in the
+            // counters instead of hiding inside the previous frame's numbers.
+            for node in self.tree.iter_mut() {
+                node.flags.remove(gost_core::NodeFlags::CONTENTS);
+            }
+            // Reporting the engine's counters here would read the values of
+            // the last pass that actually ran; a skipped pass must report an
+            // empty one. (An earlier version zeroed these and then let the
+            // shared block below overwrite the zeros with stale numbers,
+            // which made a skipped layout look like a four-node one.)
+            skipped = true;
+        }
+        let counts = if skipped {
+            // A pass that did not run has no numbers to report. Reading the
+            // engine anyway yields the previous layout's counters, and those
+            // are the ones that make a skipped frame look expensive.
+            gost_core::LayoutCounts::default()
+        } else {
+            self.layout.counts()
+        };
         self.stats.taffy_rebuilds = counts.taffy_rebuilds;
         self.stats.taffy_nodes_created = counts.taffy_nodes_created;
         self.stats.taffy_children_reattached = counts.taffy_children_reattached;
@@ -302,6 +348,205 @@ impl UiRuntime {
             Damage::None => 0.0,
         };
         Ok(())
+    }
+
+    /// Applies one keyboard event to the focused field's editing state.
+    ///
+    /// Handled here rather than by each widget because the caret belongs to
+    /// the runtime: a field that re-implemented arrows would disagree with
+    /// the caret being painted, and half of them would forget Shift.
+    /// Returns `true` when the event belongs to editing and must not bubble —
+    /// Tab and Enter are deliberately excluded, they are focus/activation,
+    /// not text.
+    fn edit_with_key(&mut self, key: gost_core::Key, modifiers: gost_core::Modifiers) -> bool {
+        use crate::input::CaretMotion;
+        use gost_core::Key;
+        let Some(focused) = self.focus else {
+            return false;
+        };
+        if self.input_state(focused).is_none() {
+            return false;
+        }
+        let motion = match (key, modifiers.ctrl || modifiers.meta) {
+            (Key::ArrowLeft, false) => Some(CaretMotion::Left),
+            (Key::ArrowRight, false) => Some(CaretMotion::Right),
+            (Key::ArrowLeft, true) => Some(CaretMotion::WordLeft),
+            (Key::ArrowRight, true) => Some(CaretMotion::WordRight),
+            (Key::Home, false) => Some(CaretMotion::Home),
+            (Key::End, false) => Some(CaretMotion::End),
+            _ => None,
+        };
+        let changed = if let Some(motion) = motion {
+            let Some(state) = self.input_state_mut(focused) else {
+                return true;
+            };
+            state.move_caret(motion, modifiers.shift)
+        } else {
+            match key {
+                Key::Backspace => self
+                    .input_state_mut(focused)
+                    .is_some_and(|state| state.delete_backwards()),
+                Key::Delete => self
+                    .input_state_mut(focused)
+                    .is_some_and(|state| state.delete_forwards()),
+                _ => return false,
+            }
+        };
+        if changed {
+            self.commit_input_text(focused);
+            // A caret move repaints the field; without the mark the caret
+            // would only move on the next unrelated repaint.
+            self.mark_paint(focused);
+        }
+        true
+    }
+
+    /// Inserts committed text into the focused field.
+    fn edit_with_text(&mut self, text: &str) -> bool {
+        let Some(focused) = self.focus else {
+            return false;
+        };
+        if self.input_state(focused).is_none() {
+            return false;
+        }
+        let inserted = {
+            let Some(state) = self.input_state_mut(focused) else {
+                return true;
+            };
+            state.insert(text)
+        };
+        if inserted {
+            self.commit_input_text(focused);
+            self.mark_paint(focused);
+        }
+        true
+    }
+
+    /// Writes the live value back into the node the text is drawn from, and
+    /// tells the app.
+    ///
+    /// The description still owns the *layout* of the field — a new value
+    /// changes width, which is a LAYOUT input — so the text content is
+    /// updated in place instead of waiting for the app to re-describe. That
+    /// is what makes typing cost one node rather than one screen (A3).
+    fn commit_input_text(&mut self, id: NodeId) {
+        let Some(state) = self.input_state(id) else {
+            return;
+        };
+        let displayed = state.displayed();
+        let changed = self
+            .tree
+            .get(id)
+            .and_then(|node| node.children.first())
+            .and_then(|child| self.tree.get(*child))
+            .and_then(|child| child.text.clone())
+            .is_some_and(|content| content.text != displayed);
+        if changed
+            && let Some(child) = self
+                .tree
+                .get(id)
+                .and_then(|node| node.children.first())
+                .copied()
+            && let Some(node) = self.tree.get_mut(child)
+        {
+            if let Some(content) = node.text.as_mut() {
+                content.text = displayed.clone();
+            }
+            node.flags.insert(gost_core::NodeFlags::LAYOUT);
+            node.flags.insert(gost_core::NodeFlags::PAINT);
+        }
+        // The app learns about the edit through the handler it registered;
+        // `on_input` is the existing contract, so widgets and apps keep
+        // working without a second callback type.
+        let handler = self.tree.get(id).and_then(|node| node.on_input.clone());
+        if let Some(handler) = handler {
+            let text = self
+                .input_state(id)
+                .map(|state| state.text.clone())
+                .unwrap_or_default();
+            handler(&text);
+        }
+    }
+
+    /// Composition text from an input method, painted but not yet committed.
+    pub fn set_preedit(&mut self, text: &str) -> bool {
+        let Some(focused) = self.focus else {
+            return false;
+        };
+        if self.input_state(focused).is_none() {
+            return false;
+        }
+        let changed = self
+            .input_state_mut(focused)
+            .is_some_and(|state| state.set_preedit(text));
+        if changed {
+            self.commit_input_text(focused);
+            self.mark_paint(focused);
+        }
+        changed
+    }
+
+    /// Whether the focused widget is an editable field: the platform uses
+    /// this to ask the OS for an input method, instead of trusting an app
+    /// callback that has to remember to say so.
+    #[must_use]
+    pub fn focus_is_editable(&self) -> bool {
+        self.focus.is_some_and(|id| self.input_state(id).is_some())
+    }
+
+    /// Adopts declared seeds into the live editing state.
+    ///
+    /// A seed that is unchanged since last time means "the app re-described
+    /// the same value", which must NOT reset a caret the user parked in the
+    /// middle of the text. A changed seed means the app set the value, and
+    /// wins. Getting this backwards is the classic way a text field fights
+    /// its user: every keystroke would snap the caret to the end.
+    fn seed_inputs(&mut self) {
+        let seeds: Vec<(NodeId, Option<String>)> = self
+            .tree
+            .iter()
+            .filter(|node| node.input_seed.is_some())
+            .map(|node| (node.id, node.input_seed.clone()))
+            .collect();
+        for (id, seed) in seeds {
+            let Some(seed) = seed else { continue };
+            let declared = self
+                .input_state(id)
+                .map(|state| state.declared.clone())
+                .unwrap_or_default();
+            let exists = self.input_state(id).is_some();
+            if exists && declared == seed {
+                continue;
+            }
+            if let Some(state) = self.input_state_mut(id) {
+                state.set_declared(seed);
+            }
+        }
+        // Fields that stopped being editable (or whose slot was recycled) drop
+        // their state; otherwise a later widget landing on the same arena slot
+        // would inherit someone else's half-typed text.
+        let generations: Vec<(usize, u32)> = self
+            .tree
+            .iter()
+            .map(|node| (node.id.0, self.tree.generation(node.id)))
+            .collect();
+        let mut alive: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+        for (index, generation) in generations {
+            alive.insert(index, generation);
+        }
+        for index in 0..self.inputs.len() {
+            let Some(Some((tagged, _))) = self.inputs.get(index) else {
+                continue;
+            };
+            let still_editable = alive.get(&index) == Some(tagged)
+                && self
+                    .tree
+                    .get(NodeId(index))
+                    .is_some_and(|node| node.input_seed.is_some());
+            if !still_editable {
+                self.inputs[index] = None;
+            }
+        }
     }
 
     /// Rebuilds the region index from the live tree.
@@ -399,6 +644,18 @@ impl UiRuntime {
         self.probes.values().any(|probe| probe.is_changed())
     }
 
+    /// Recomputes damage against the previous scene, for measurement only.
+    pub fn damage_for_probe(&mut self) -> gost_render::Damage {
+        let previous = self.previous_scene.clone().unwrap_or_default();
+        self.scene.damage_from(&previous)
+    }
+
+    /// Exposes the scene pass for measurement (see `perf --typing`). Not part
+    /// of the frame contract; a probe must not become an API by accident.
+    pub fn rebuild_scene_for_probe(&mut self) {
+        self.rebuild_scene();
+    }
+
     /// Rebuilds the display list and consumes `NodeFlags::PAINT`.
     ///
     /// The flag is cleared here and nowhere else, because this is the pass
@@ -419,7 +676,11 @@ impl UiRuntime {
                 .tree
                 .get(id)
                 .filter(|node| node.focusable && !node.disabled)
-                .map(|node| node.rect)
+                // Painted space, not `node.rect`: inside a scrolled container
+                // the layout rect and what is drawn are different rectangles,
+                // and A2d established that every position a user or an
+                // assistive technology is given must be the painted one.
+                .and_then(|node| self.tree.painted_rect(node.id))
         {
             let ring = gost_core::Rect::new(
                 rect.x - 3.0,
@@ -442,6 +703,50 @@ impl UiRuntime {
                 id,
             );
         }
+        // Caret. Drawn by the runtime because the runtime owns the caret: a
+        // widget drawing its own would have to duplicate the editing state to
+        // know where the cursor is. Everything is collected immutably first and
+        // the primitive is pushed after, since `push_for_node` needs the tree
+        // and the scene at the same time.
+        let caret = self.focus.and_then(|id| {
+            let state = self.input_state(id)?;
+            let value_node = self
+                .tree
+                .get(id)
+                .and_then(|node| node.children.first())
+                .copied()
+                .and_then(|child| self.tree.get(child))?;
+            let style = value_node.text.as_ref()?.style.clone();
+            let rect = self.tree.painted_rect(value_node.id)?;
+            Some((id, state.displayed(), state.displayed_caret(), style, rect))
+        });
+        if let Some((focused, text, index, style, rect)) = caret {
+            // Offset by the advance of everything before the caret. Summing
+            // per-character advances is exact for the fonts shipped today and
+            // wrong for combining sequences and complex scripts; cluster-
+            // accurate placement arrives with the shaper (package A5), and
+            // docs/RENDERING.md says so rather than leaving it implied.
+            let mut offset = 0.0_f32;
+            for ch in text.chars().take(index) {
+                offset += self.fonts.advance(ch, &style);
+            }
+            let height = rect.height.clamp(12.0, 24.0);
+            let line = gost_core::Rect::new(
+                rect.x + offset + 1.0,
+                rect.y + (rect.height - height) * 0.5,
+                2.0,
+                height,
+            );
+            self.scene.push_for_node(
+                gost_render::Primitive::Fill {
+                    rect: line,
+                    radius: gost_core::Corners::default(),
+                    paint: gost_core::paint::Paint::Solid(self.theme.colors.text),
+                },
+                focused,
+            );
+        }
+
         for node in self.tree.iter_mut() {
             node.flags.remove(gost_core::NodeFlags::PAINT);
         }
@@ -720,6 +1025,23 @@ impl UiRuntime {
                 }
                 self.pressed = Some(target);
                 self.captured = Some(target);
+                // Pressing a focusable node focuses it, walking down from the
+                // exact target to the nearest focusable ancestor. A field that
+                // can only be focused by Tab is not reachable by a mouse user,
+                // and a field that steals focus from a non-focusable press is
+                // worse: hence the walk stops at the first focusable node.
+                if let Some(focus_target) = chain.iter().rev().copied().find(|id| {
+                    self.tree
+                        .get(*id)
+                        .is_some_and(|node| node.focusable && !node.disabled)
+                }) {
+                    let changed = self.focus != Some(focus_target);
+                    if changed {
+                        self.focus = Some(focus_target);
+                        self.focus_generation = self.tree.generation(focus_target);
+                        self.mark_paint(focus_target);
+                    }
+                }
                 self.set_state_flag(target, |state| {
                     state.pressed = true;
                     state.capture = true;
@@ -812,6 +1134,13 @@ impl UiRuntime {
                     gost_core::PointerButton::Primary,
                     modifiers,
                 );
+                // Editing keys are consumed by the field itself and never
+                // bubble: an app-level ArrowLeft must not fight the caret,
+                // and a field must not lose its Home to a scroll container.
+                // Tab/Enter are excluded - they are focus and activation.
+                if self.edit_with_key(key, modifiers) {
+                    return true;
+                }
                 let flow = self.bubble(chain, info, |node, info| {
                     node.on_key_down
                         .as_ref()
@@ -825,6 +1154,9 @@ impl UiRuntime {
                     return false;
                 };
                 let chain = self.ancestry(focused);
+                if self.edit_with_text(&text) {
+                    return true;
+                }
                 let mut consumed = false;
                 for id in chain.iter().rev() {
                     let handler = self.tree.get(*id).and_then(|node| node.on_input.clone());
@@ -964,6 +1296,35 @@ impl UiRuntime {
         self.captured = None;
     }
 
+    /// Live editing state of a node, if it is an editable field whose slot is
+    /// still the one this state belongs to.
+    #[must_use]
+    pub fn input_state(&self, id: NodeId) -> Option<&crate::input::InputState> {
+        let generation = self.tree.generation(id);
+        self.inputs
+            .get(id.0)
+            .and_then(|slot| slot.as_ref())
+            .filter(|(tagged, _)| *tagged == generation)
+            .map(|(_, state)| state)
+    }
+
+    /// Mutable editing state, creating it for the current generation.
+    pub fn input_state_mut(&mut self, id: NodeId) -> Option<&mut crate::input::InputState> {
+        if !self.tree.is_alive(id) {
+            return None;
+        }
+        let generation = self.tree.generation(id);
+        if self.inputs.len() <= id.0 {
+            self.inputs.resize(self.inputs.len().max(id.0 + 1), None);
+        }
+        if self.inputs[id.0].as_ref().map(|(tagged, _)| *tagged) != Some(generation) {
+            self.inputs[id.0] = None;
+        }
+        let slot = self.inputs[id.0]
+            .get_or_insert_with(|| (generation, crate::input::InputState::new(String::new())));
+        Some(&mut slot.1)
+    }
+
     /// The rect a node is painted at, or `None` for a stale id.
     ///
     /// Public because callers that draw their own overlays — and the future
@@ -1079,14 +1440,143 @@ impl UiRuntime {
         }
     }
 
-    /// Moves keyboard focus to the next focusable node. Returns true when it changed.
-    pub fn focus_next(&mut self, forward: bool) -> bool {
-        let ids: Vec<NodeId> = self
+    /// Whether a node sits inside the currently active modal scope. Used by
+    /// tests and by the a11y bridge to check that focus did not escape.
+    #[must_use]
+    pub fn is_inside_active_scope(&self, id: NodeId) -> bool {
+        match self.active_scope() {
+            Some(scope) => self.scope_root(id) == Some(scope),
+            None => false,
+        }
+    }
+
+    /// The innermost focus scope containing a node, if any.
+    ///
+    /// A modal dialog is a scope: keyboard focus must not walk out of it while
+    /// it is open, and it must not be possible to Tab into the screen behind.
+    fn scope_root(&self, id: NodeId) -> Option<(NodeId, u32)> {
+        let mut current = self.tree.get(id).map(|node| node.id);
+        // Walking up and returning on the first hit makes the innermost scope
+        // win, which is what a dialog inside a dialog has to mean.
+        while let Some(node_id) = current {
+            let node = match self.tree.get(node_id) {
+                Some(node) => node,
+                None => break,
+            };
+            if node.focus_scope {
+                return Some((node_id, self.tree.generation(node_id)));
+            }
+            current = node.parent;
+        }
+        None
+    }
+
+    /// The active scope: whichever modal subtree currently holds focus, or
+    /// the outermost newly opened one when focus is elsewhere.
+    fn active_scope(&self) -> Option<(NodeId, u32)> {
+        if let Some(focused) = self.focus
+            && let Some(scope) = self.scope_root(focused)
+        {
+            return Some(scope);
+        }
+        // A scope that just appeared and is not in the return stack is a modal
+        // that was opened: focus has to move inside it, or a keyboard user is
+        // left typing into the screen behind an unreachable dialog.
+        let live: Vec<(NodeId, u32)> = self
             .tree
             .iter()
-            .filter(|node| node.focusable && !node.disabled)
-            .map(|node| node.id)
+            .filter(|node| node.focus_scope)
+            .map(|node| (node.id, self.tree.generation(node.id)))
             .collect();
+        live.into_iter().find(|(id, generation)| {
+            !self
+                .scope_return
+                .iter()
+                .any(|(known, tagged)| known == id && tagged == generation)
+        })
+    }
+
+    /// Applies modal focus rules after the tree changed: enter a scope that
+    /// opened, restore the origin when it closes.
+    fn manage_scopes(&mut self) {
+        // Prune scopes that no longer exist; their saved focus only matters
+        // while the scope is up, and a recycled slot must not resurrect it.
+        self.scope_return.retain(|(id, generation)| {
+            self.tree.is_alive(*id) && self.tree.generation(*id) == *generation
+        });
+
+        if let Some(scope) = self.active_scope() {
+            let inside = self
+                .focus
+                .is_some_and(|focused| self.scope_root(focused) == Some(scope));
+            if !inside {
+                if let Some(focused) = self.focus {
+                    let generation = self.tree.generation(focused);
+                    if !self.scope_return.contains(&(focused, generation)) {
+                        self.scope_return.push((focused, generation));
+                    }
+                }
+                if let Some(first) = self.scope_candidates(scope).first().copied() {
+                    self.focus = Some(first);
+                    self.focus_generation = self.tree.generation(first);
+                }
+            }
+            return;
+        }
+
+        // No scope left: hand focus back to the node that was focused before
+        // the dialog opened, if that node is still alive. Silent loss of focus
+        // on close is the behaviour that makes a keyboard user lose their place.
+        while let Some((id, generation)) = self.scope_return.pop() {
+            if self.tree.is_alive(id)
+                && self.tree.generation(id) == generation
+                && self
+                    .tree
+                    .get(id)
+                    .is_some_and(|node| node.focusable && !node.disabled)
+            {
+                self.focus = Some(id);
+                self.focus_generation = generation;
+                return;
+            }
+        }
+    }
+
+    /// Focusable descendants of a scope, in tree order.
+    ///
+    /// Pre-order DFS *is* that order, so there is nothing to sort: a sort here
+    /// would only be a way to get it wrong by reordering siblings.
+    fn scope_candidates(&self, scope: (NodeId, u32)) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        self.collect_scope_nodes(scope.0, &mut found);
+        found
+    }
+
+    fn collect_scope_nodes(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        let Some(node) = self.tree.get(id) else {
+            return;
+        };
+        if node.focusable && !node.disabled {
+            out.push(id);
+        }
+        for &child in &node.children {
+            self.collect_scope_nodes(child, out);
+        }
+    }
+
+    /// Moves keyboard focus to the next focusable node. Returns true when it changed.
+    pub fn focus_next(&mut self, forward: bool) -> bool {
+        let ids: Vec<NodeId> = match self.active_scope() {
+            // A modal scope restricts the candidate list: Tab wraps inside the
+            // dialog instead of walking the screen behind it.
+            Some(scope) => self.scope_candidates(scope),
+            None => self
+                .tree
+                .iter()
+                .filter(|node| node.focusable && !node.disabled)
+                .map(|node| node.id)
+                .collect(),
+        };
         if ids.is_empty() {
             return false;
         }

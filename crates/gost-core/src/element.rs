@@ -108,6 +108,15 @@ pub struct Element {
     pub role: Role,
     /// Set by `State::region`: this node's subtree is owned by a state value.
     pub region: Option<RegionBinding>,
+    /// Declared contents of an editable field, set by `Widget::text_input`.
+    ///
+    /// The runtime owns the *live* value once the user types; this seed is
+    /// what lets it tell "the app set a new value" from "the user edited it".
+    /// Without the distinction every re-describe would wipe the caret back to
+    /// the app's stale string.
+    pub input_seed: Option<String>,
+    /// Keyboard scope root (a modal dialog): Tab cannot leave this subtree.
+    pub focus_scope: bool,
 }
 
 impl std::fmt::Debug for Element {
@@ -153,7 +162,22 @@ impl Element {
             selected: false,
             role: Role::Generic,
             region: None,
+            input_seed: None,
+            focus_scope: false,
         }
+    }
+
+    /// Marks this node as an editable text field seeded with `value`.
+    #[must_use]
+    pub fn text_input(mut self, value: impl Into<String>) -> Self {
+        self.input_seed = Some(value.into());
+        self
+    }
+
+    #[must_use]
+    pub fn focus_scope(mut self, scope: bool) -> Self {
+        self.focus_scope = scope;
+        self
     }
 
     /// Attaches a state region to this node.

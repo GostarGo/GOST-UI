@@ -332,6 +332,151 @@ fn input_routing(rows: usize) {
     );
 }
 
+/// Keystroke cost with A4 slice 3: an edit must touch the field's own nodes,
+/// not the screen. Compared against a full re-describe of the same change so
+/// the difference is visible as a number, not as a claim.
+fn typing_cost(rows: usize) {
+    use gost_core::InputEvent;
+    use gost_runtime::UiRuntime;
+    let theme = Theme::dark();
+    let screen = |value: &str, rows: usize, theme: &Theme| {
+        let mut column = Column::new()
+            .gap(8.0)
+            .padding(16.0)
+            .child(Text::new("Профиль").size(24.0))
+            .child(TextField::new("email").value(value.to_string()));
+        for index in 0..rows {
+            column = column.child(
+                ListRow::new(format!("Группа {index:04}"))
+                    .subtitle("Ежедневные задачи")
+                    .meta(format!("{} мс", 10 + index % 90)),
+            );
+        }
+        column.build(theme)
+    };
+
+    let mut runtime = UiRuntime::new(Size::new(393.0, 852.0), theme.clone());
+    runtime
+        .prepare(screen("a@b", rows, &theme))
+        .expect("prepare");
+    runtime.paint_cpu().expect("paint");
+    let field = runtime
+        .tree()
+        .iter()
+        .find(|node| node.tag == "text-field")
+        .expect("field")
+        .id;
+    runtime.focus_node(field.0);
+
+    let mut times = Vec::with_capacity(40);
+    for _ in 0..40 {
+        let started = Instant::now();
+        runtime.dispatch(InputEvent::TextInput {
+            text: "x".to_string(),
+        });
+        runtime.restage().expect("restage");
+        let _ = runtime.paint_cpu();
+        times.push(ms(started.elapsed()));
+    }
+    let stats = runtime.stats();
+
+    // The same edit expressed the old way: the app changes its data and
+    // re-describes everything.
+    let second_theme = theme.clone();
+    let mut described = UiRuntime::new(Size::new(393.0, 852.0), second_theme.clone());
+    described
+        .prepare(screen("a@b", rows, &second_theme))
+        .expect("prepare");
+    described.paint_cpu().expect("paint");
+    let mut d_times = Vec::with_capacity(40);
+    for step in 0..40 {
+        let value = format!("a@b{}x", "x".repeat(step as usize % 4));
+        let started = Instant::now();
+        described
+            .prepare(screen(&value, rows, &second_theme))
+            .expect("describe");
+        let _ = described.paint_cpu();
+        d_times.push(ms(started.elapsed()));
+    }
+    let d_stats = described.stats();
+
+    println!("rows={rows} editing one character:");
+    println!(
+        "  runtime editing     : {:>6.2} ms  built={} written={} measured={} painted={}",
+        percentile(&times, 0.5),
+        stats.built_nodes,
+        stats.layout_nodes_written,
+        stats.measured_leaves,
+        stats.primitives_painted
+    );
+    // Attribution: a caret move edits nothing about the text, so the only
+    // difference from typing is whether the container's width changes. If the
+    // cost falls to near zero here, the linear part above is Taffy re-solving
+    // the row container, not the framework re-describing it.
+    use gost_core::{Key, Modifiers as Mods};
+    let mut caret_times = Vec::with_capacity(40);
+    for _ in 0..40 {
+        let started = Instant::now();
+        runtime.dispatch(InputEvent::KeyDown {
+            key: Key::ArrowLeft,
+            modifiers: Mods::none(),
+        });
+        runtime.restage().expect("restage");
+        let _ = runtime.paint_cpu();
+        caret_times.push(ms(started.elapsed()));
+    }
+    let caret_stats = runtime.stats();
+
+    println!(
+        "  app re-describes    : {:>6.2} ms  built={} written={} measured={} painted={}",
+        percentile(&d_times, 0.5),
+        d_stats.built_nodes,
+        d_stats.layout_nodes_written,
+        d_stats.measured_leaves,
+        d_stats.primitives_painted
+    );
+    println!(
+        "  caret move only     : {:>6.2} ms  written={} measured={} painted={} \
+         scene_built={}",
+        percentile(&caret_times, 0.5),
+        caret_stats.layout_nodes_written,
+        caret_stats.measured_leaves,
+        caret_stats.primitives_painted,
+        caret_stats.primitives_built
+    );
+    // Isolating the last linear stage: rebuild the scene and diff damage by
+    // hand, with no layout, no tree walk and no painting, to see whether the
+    // frame cost above is the display list rather than something subtler.
+    let scene_started = Instant::now();
+    for _ in 0..20 {
+        runtime.rebuild_scene_for_probe();
+    }
+    println!(
+        "  scene rebuild alone : {:.2} ms per pass",
+        ms(scene_started.elapsed()) / 20.0
+    );
+
+    // Two candidate stages left: damage (keyed diff over 8k primitives) and
+    // painting (which allocates a full-screen mask per partial frame). Measured
+    // apart, because "paint is slow" hides which of the two.
+    let damage_started = Instant::now();
+    for _ in 0..20 {
+        std::hint::black_box(runtime.damage_for_probe());
+    }
+    println!(
+        "  damage diff alone   : {:.2} ms per pass",
+        ms(damage_started.elapsed()) / 20.0
+    );
+    let paint_started = Instant::now();
+    for _ in 0..20 {
+        let _ = runtime.paint_cpu();
+    }
+    println!(
+        "  paint_cpu alone     : {:.2} ms per pass (full damage after the loop above)",
+        ms(paint_started.elapsed()) / 20.0
+    );
+}
+
 #[derive(Default)]
 struct Sample {
     build: Vec<f64>,
@@ -522,12 +667,21 @@ fn main() {
     let mut only: Option<String> = None;
     let mut reps_override: Option<usize> = None;
     let mut compare_rows: Option<usize> = None;
+    let mut typing_rows: Option<usize> = None;
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
             "--json" => json = true,
             "--assert-locality" => locality_mode = true,
             "--input-routing" => {
+                index += 1;
+            }
+            "--typing" => {
+                typing_rows = Some(
+                    argv.get(index + 1)
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(2000),
+                );
                 index += 1;
             }
             "--state-compare" => {
@@ -560,6 +714,11 @@ fn main() {
             .and_then(|value| value.parse().ok())
             .unwrap_or(2000);
         input_routing(rows);
+        return;
+    }
+
+    if let Some(rows) = typing_rows {
+        typing_cost(rows);
         return;
     }
 
