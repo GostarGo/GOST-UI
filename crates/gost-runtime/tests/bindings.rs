@@ -5,6 +5,8 @@
 //! identity, focus and scroll. If these numbers drift, `FrameStats` says so —
 //! that is the whole reason the counters were built in A0.
 
+use std::rc::Rc;
+
 use gost_core::{Element, Size, Theme};
 use gost_runtime::{State, UiRuntime};
 use gost_widgets::{Button, Column, ListRow, Text, Widget};
@@ -234,16 +236,22 @@ fn region_update_keeps_focus_and_node_identity() {
 
 #[test]
 fn a_state_dropped_by_the_app_stops_driving_regions() {
-    let value = State::new(1i32);
+    #[derive(Clone)]
+    struct Held {
+        sentinel: Rc<()>,
+    }
+    let sentinel = Rc::new(());
+    let value = State::new(Held {
+        sentinel: Rc::clone(&sentinel),
+    });
     let theme = Theme::dark();
     let screen = Column::new()
         .child(value.region({
             let value = value.clone();
             move || {
                 let theme = Theme::dark();
-                Column::new()
-                    .child(Text::new(format!("{}", value.get())))
-                    .build(&theme)
+                value.with(|_| ()); // lifetime probe, not text
+                Column::new().child(Text::new("регион")).build(&theme)
             }
         }))
         .build(&theme);
@@ -252,16 +260,44 @@ fn a_state_dropped_by_the_app_stops_driving_regions() {
     runtime.prepare(screen).expect("first");
     runtime.paint_cpu().expect("paint");
 
-    // The app forgets the state entirely; the next frame has no region.
+    // Measured semantics: dropping the app's handle leaves two strong refs
+    // behind (the probe stored on the node plus the capture inside the
+    // closure). So the tree owns the data it renders — legitimate — while
+    // "dropping a State frees it" is false as long as a region is live. An
+    // earlier version of this test asserted the opposite and passed for the
+    // wrong reason: apply_regions() == 0 was true only because nobody could
+    // write the value any more, not because anything was released.
+    // Read the count from inside the state, not only from the test's own Rc:
+    // that is the position a running app is in, and it makes the probe field
+    // genuinely load-bearing instead of decorated.
+    let from_inside = value.with(|held| Rc::strong_count(&held.sentinel));
+    let count = Rc::strong_count(&sentinel);
+    assert_eq!(
+        from_inside, count,
+        "the state's own view of its payload must agree with the test's"
+    );
+    assert_eq!(
+        count, 2,
+        "expected node probe + closure capture, got {count}"
+    );
+
     drop(value);
-    runtime.prepare(plain_screen(3)).expect("replacement");
-    runtime.paint_cpu().expect("paint");
     assert_eq!(
         runtime.apply_regions(),
         0,
-        "no region may survive its state"
+        "a detached handle must drive nothing"
     );
     assert!(!runtime.has_pending_regions());
+
+    // The guarantee that does hold: when the region leaves the tree, its
+    // state is released rather than kept by a stale registry.
+    runtime.prepare(plain_screen(3)).expect("replacement");
+    runtime.paint_cpu().expect("paint");
+    assert_eq!(
+        Rc::strong_count(&sentinel),
+        1,
+        "the replaced tree must let go of the state it used to render"
+    );
 }
 
 #[test]

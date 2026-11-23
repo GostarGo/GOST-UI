@@ -567,9 +567,27 @@ impl UiTree {
             self.free_subtree(child, report);
         }
         if self.nodes[id.0].alive {
-            self.nodes[id.0].alive = false;
-            self.nodes[id.0].children.clear();
-            self.nodes[id.0].parent = None;
+            let node = &mut self.nodes[id.0];
+            node.alive = false;
+            node.children.clear();
+            node.parent = None;
+            // A released slot must hold on to nothing. Without this the dead
+            // slot keeps closures, text and the state region alive until the
+            // arena happens to reuse it: navigating away from a screen used to
+            // keep that screen's `State` reachable from the arena, which is a
+            // leak you only see in a long session.
+            node.key = None;
+            node.style = Style::default();
+            node.text = None;
+            node.icon = None;
+            node.aria_label = None;
+            node.region = None;
+            node.on_click = None;
+            node.on_click_at = None;
+            node.on_pointer_move = None;
+            node.on_input = None;
+            node.rect = Rect::ZERO;
+            node.flags = NodeFlags::NONE;
             self.free.push(id.0);
             report.dropped += 1;
         }
