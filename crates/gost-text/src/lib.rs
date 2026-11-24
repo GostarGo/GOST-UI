@@ -31,9 +31,22 @@ const INTER_600: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
 const INTER_700: &[u8] = include_bytes!("../../../assets/fonts/Inter-700.ttf");
 const INTER_800: &[u8] = include_bytes!("../../../assets/fonts/Inter-800.ttf");
 
-#[derive(Clone, Copy, Debug)]
+/// One placed glyph.
+///
+/// `ch` used to live here, and that single field was the limit: a ligature
+/// is one glyph for several characters, a combining mark belongs to the
+/// previous cluster, and RTL text arrives reordered. Identity is now
+/// `(face, id)`; `cluster` is the **byte offset** `rustybuzz` reports. A
+/// caller that counts characters must convert, and
+/// [`FontRegistry::glyph_offset_for_char`] is the one place that does.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
-    pub ch: char,
+    /// Index into the registry's faces; 0..=4 are the embedded weights.
+    pub face: usize,
+    /// Glyph id within that face. 0 is `.notdef`.
+    pub id: u16,
+    /// Byte offset of the cluster this glyph belongs to.
+    pub cluster: u32,
     pub x: f32,
     pub advance: f32,
 }
@@ -67,7 +80,10 @@ pub struct FontRegistry {
     /// Extra faces registered at runtime (script fallback). Bytes are
     /// `&'static` so the shaper can hold parsed table indices without a
     /// self-referential lifetime dance.
-    extra: Vec<&'static [u8]>,
+    /// Extra families for script fallback: raw bytes for shaping *and* the
+    /// rasterizer built from the same bytes, stored together so a run can
+    /// never be measured from one font and drawn from another.
+    extra: Vec<(&'static [u8], FontArc)>,
     shapers: std::cell::RefCell<Option<crate::shape::Shapers>>,
     layout_cache: RefCell<HashMap<LayoutKey, TextLayout>>,
 }
@@ -125,8 +141,17 @@ impl FontRegistry {
     #[must_use]
     pub fn font_bytes(&self) -> Vec<&'static [u8]> {
         let mut out = crate::INTER_BYTES.to_vec();
-        out.extend(self.extra.iter().copied());
+        out.extend(self.extra.iter().map(|(bytes, _)| *bytes));
         out
+    }
+
+    /// The rasterizer for a `Glyph::face` index.
+    #[must_use]
+    pub fn face_arc(&self, face: usize) -> Option<&FontArc> {
+        if face < self.fonts.len() {
+            return Some(&self.fonts[face]);
+        }
+        self.extra.get(face - self.fonts.len()).map(|(_, arc)| arc)
     }
 
     /// Registers another font for script fallback.
@@ -138,7 +163,10 @@ impl FontRegistry {
         if ttf_parser::Face::parse(bytes, 0).is_err() {
             return false;
         }
-        self.extra.push(bytes);
+        let Ok(arc) = FontArc::try_from_slice(bytes) else {
+            return false;
+        };
+        self.extra.push((bytes, arc));
         // Built lazily, so the cache must be dropped for the new face to be
         // seen at all.
         *self.shapers.borrow_mut() = None;
@@ -189,10 +217,55 @@ impl FontRegistry {
         }
     }
 
+    /// The advance of one character in isolation.
+    ///
+    /// Read from the shaper now, because the font's own `hmtx` is the
+    /// authority: the `ab_glyph` number this replaced was low by a constant
+    /// 1.210 (ADR-026; `examples/scalecheck` reproduces it). Kerning is pair
+    /// information and cannot live in a per-character API, so measured width
+    /// must come from [`Self::layout`].
     pub fn advance(&self, ch: char, style: &TextStyle) -> f32 {
-        let font = self.font(style.weight);
-        let scaled = font.as_scaled(style.size);
-        scaled.h_advance(font.glyph_id(ch)) + style.letter_spacing
+        let mut buffer = [0u8; 4];
+        let text = ch.encode_utf8(&mut buffer);
+        let shapers = self.shapers();
+        let glyphs = shapers.shape_fallback(text, style);
+        let unit = glyphs
+            .first()
+            .map(|glyph| glyph.scaled_advance(style.size))
+            .unwrap_or(0.0);
+        unit + style.letter_spacing
+    }
+
+    /// Rasterizes a glyph by its font identity.
+    #[must_use]
+    pub fn rasterize_glyph(&self, face: usize, id: u16, style: &TextStyle) -> RasterizedGlyph {
+        let Some(arc) = self.face_arc(face) else {
+            return RasterizedGlyph::default();
+        };
+        let glyph = ab_glyph::GlyphId(id).with_scale(style.size);
+        let Some(outlined) = arc.outline_glyph(glyph) else {
+            return RasterizedGlyph::default();
+        };
+        let bounds = outlined.px_bounds();
+        let width = bounds.width().ceil() as usize;
+        let height = bounds.height().ceil() as usize;
+        if width == 0 || height == 0 {
+            return RasterizedGlyph::default();
+        }
+        let mut bitmap = vec![0u8; width * height];
+        outlined.draw(|x, y, coverage| {
+            let index = y as usize * width + x as usize;
+            if let Some(pixel) = bitmap.get_mut(index) {
+                *pixel = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        });
+        RasterizedGlyph {
+            width,
+            height,
+            left: bounds.min.x.floor() as i32,
+            top: bounds.min.y.floor() as i32,
+            bitmap,
+        }
     }
 
     fn space_advance(&self, style: &TextStyle) -> f32 {
@@ -204,6 +277,46 @@ impl FontRegistry {
     }
 
     /// Breaks text into lines and computes glyph advances.
+    /// Pen offset for a **character index** in `text`.
+    ///
+    /// This is the boundary between two unit systems: the runtime counts
+    /// characters, `rustybuzz` counts bytes. Confusing them puts the caret
+    /// inside a two-byte letter, so the conversion lives here, in one place,
+    /// instead of being re-derived by every caller that draws a cursor.
+    ///
+    /// Returns `(baseline, x)` of the glyph that *starts* at or after the
+    /// requested position. For a position inside a ligature the offset is the
+    /// ligature's own start — the shaper has no interior boundary to offer.
+    #[must_use]
+    pub fn glyph_offset_for_char(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        char_index: usize,
+        max_width: Option<f32>,
+    ) -> Option<(f32, f32)> {
+        let layout = self.layout(text, style, max_width);
+        let byte_offset = text
+            .char_indices()
+            .nth(char_index)
+            .map(|(offset, _)| offset)
+            .unwrap_or(text.len());
+        for line in &layout.lines {
+            for glyph in &line.glyphs {
+                if (glyph.cluster as usize) >= byte_offset {
+                    return Some((line.baseline, glyph.x));
+                }
+            }
+        }
+        let last = layout.lines.last()?;
+        let x = last
+            .glyphs
+            .last()
+            .map(|glyph| glyph.x + glyph.advance)
+            .unwrap_or(0.0);
+        Some((last.baseline, x))
+    }
+
     pub fn layout(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout {
         let key = LayoutKey::new(text, style, max_width);
         if let Some(layout) = self.layout_cache.borrow().get(&key).cloned() {
@@ -245,11 +358,15 @@ impl FontRegistry {
                     .last()
                     .map(|glyph| glyph.x + glyph.advance)
                     .unwrap_or(0.0);
-                last.push(Glyph {
-                    ch: '…',
-                    x: last_glyph,
-                    advance,
-                });
+                if let Some(glyph) = self.shapers().shape_fallback("…", style).pop() {
+                    last.push(Glyph {
+                        face: glyph.face,
+                        id: glyph.id,
+                        cluster: 0,
+                        x: last_glyph,
+                        advance,
+                    });
+                }
             }
         }
 
@@ -291,18 +408,30 @@ impl FontRegistry {
         let wrap = !style.nowrap && max_width.is_some();
         let limit = max_width.unwrap_or(f32::INFINITY);
 
+        let mut cursor = 0usize;
         for word in paragraph.split_whitespace() {
-            let mut word_width = 0.0f32;
-            let mut glyphs: Vec<Glyph> = Vec::with_capacity(word.chars().count());
-            for ch in word.chars() {
-                let advance = self.advance(ch, style);
-                glyphs.push(Glyph {
-                    ch,
+            // Clusters are offsets into the paragraph, not the word, so the
+            // byte position is tracked rather than assumed.
+            let word_start = paragraph[cursor..]
+                .find(word)
+                .map(|relative| cursor + relative)
+                .unwrap_or(cursor);
+            cursor = word_start + word.len();
+
+            let mut glyphs: Vec<Glyph> = self
+                .shapers()
+                .shape_fallback(word, style)
+                .into_iter()
+                .map(|glyph| Glyph {
+                    face: glyph.face,
+                    id: glyph.id,
+                    cluster: glyph.cluster + word_start as u32,
                     x: 0.0,
-                    advance,
-                });
-                word_width += advance;
-            }
+                    advance: glyph.scaled_advance(style.size) + style.letter_spacing,
+                })
+                .collect();
+            let word_width: f32 = glyphs.iter().map(|glyph| glyph.advance).sum();
+            glyphs.shrink_to_fit();
 
             let gap = if current.is_empty() { 0.0 } else { space };
             if wrap && !current.is_empty() && current_width + gap + word_width > limit {
@@ -311,12 +440,19 @@ impl FontRegistry {
             }
 
             if !current.is_empty() {
-                current.push(Glyph {
-                    ch: ' ',
-                    x: 0.0,
-                    advance: space,
-                });
-                current_width += space;
+                // A space is a shaped glyph too, so fallback and letter
+                // spacing apply to it like anything else. `space` is kept as
+                // the measurement the shaper agrees with.
+                if let Some(glyph) = self.shapers().shape_fallback(" ", style).pop() {
+                    current.push(Glyph {
+                        face: glyph.face,
+                        id: glyph.id,
+                        cluster: 0,
+                        x: 0.0,
+                        advance: glyph.scaled_advance(style.size) + style.letter_spacing,
+                    });
+                    current_width += space;
+                }
             }
             current_width += word_width;
             current.extend(glyphs);

@@ -3,8 +3,8 @@
 # it links the whole stack (platform + runtime + widgets + renderers).
 #
 # Three budgets are gated, two more are reported as measured deltas:
-#   cpu base                  <= 5.00 MiB
-#   gpu base                  <= 8.50 MiB
+#   cpu base                  <= 5.60 MiB   (was 5.00; text shaping cost 0.67, ADR-027)
+#   gpu base                  <= 9.10 MiB   (was 8.50; same reason)
 #   gpu + decorations (shipping desktop app) <= 10.00 MiB
 #   accessibility             reported, it is +2.5 MiB of atspi+zbus and no
 #                             feature flag trims it (accesskit_winit only lets
@@ -17,8 +17,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 CARGO="$ROOT/scripts/cargo.sh"
 
-CPU_BUDGET="${GOST_CPU_BUDGET_MIB:-5.00}"
-GPU_BUDGET="${GOST_GPU_BUDGET_MIB:-8.50}"
+CPU_BUDGET="${GOST_CPU_BUDGET_MIB:-5.60}"
+GPU_BUDGET="${GOST_GPU_BUDGET_MIB:-9.10}"
 SHIP_BUDGET="${GOST_SHIPPING_BUDGET_MIB:-10.00}"
 # Documented hard ceiling for the all-features build, so a11y growth cannot
 # double unnoticed: measured 11.20 MiB (2026-11-20).

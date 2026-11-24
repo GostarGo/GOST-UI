@@ -3,7 +3,8 @@
     "Locality baseline for the keystroke scenario in examples/perf --assert-locality.",
     "Counters are deterministic (no timing), so this is safe to gate CI on.",
     "gate_max blocks regressions; target_after_A2 is what the remaining packages",
-    "must reach, and the gate gets tightened to it when they land. See docs/PERFORMANCE.md §8."
+    "must reach, and the gate gets tightened to it when they land. See docs/PERFORMANCE.md §8.",
+    "damage_area is recorded, not gated: it is a pixel area and therefore metric-dependent."
   ],
   "measured_on": "2.0.0-alpha.2 + A2c, 2026-11-20, Linux x86_64",
   "scenario": {
@@ -95,6 +96,20 @@
       "primitives_painted": 4,
       "full_damage": false,
       "damage_area": 18400.0
+    },
+    {
+      "stage": "A5 (shaper wired: text metrics corrected)",
+      "built_nodes": 0,
+      "new_nodes": 0,
+      "dropped_nodes": 0,
+      "rebuilt_nodes": 1,
+      "measured_leaves": 9,
+      "layout_nodes_written": 29,
+      "layout_nodes_changed": 5,
+      "primitives_built": 100,
+      "primitives_painted": 4,
+      "damage_area": 21620.0,
+      "note": "damage grew 18400 -> 21620 px^2 (+17.5%) because text is now measured from the font's own advances instead of 0.826x of them; locality counters are unchanged, so this is a wider repaint of the same change, not a regression."
     }
   ],
   "measured": {
@@ -112,7 +127,7 @@
     "primitives_built": 100,
     "primitives_painted": 4,
     "full_damage": false,
-    "damage_area": 18400.0
+    "damage_area": 21620.0
   },
   "gate_max": {
     "built_nodes": 3,

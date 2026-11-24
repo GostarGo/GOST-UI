@@ -33,6 +33,24 @@ fn main() {
             ratios.push(ratio);
         }
     }
+    // Whole-string check: the layout path must now agree with the sum of the
+    // font's own advances, including kerning.
+    for text in ["Text metrics", "привет мир", "Wave"] {
+        let style = TextStyle::new(14.0).weight(Weight::Regular);
+        let layout = registry.layout(text, &style, None);
+        let shaped_total: f32 = shapers
+            .get(0)
+            .unwrap()
+            .shape(text, 0)
+            .iter()
+            .map(|g| g.scaled_advance(14.0))
+            .sum();
+        println!(
+            "layout({text:?}) width={:.3}  shaped sum(no kern across spaces)={:.3}",
+            layout.size.width, shaped_total
+        );
+    }
+
     let lo = ratios.iter().copied().fold(f32::MAX, f32::min);
     let hi = ratios.iter().copied().fold(f32::MIN, f32::max);
     let verdict = if hi - lo < 0.001 {

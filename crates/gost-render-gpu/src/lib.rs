@@ -663,7 +663,11 @@ pub struct GpuRenderer {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum AtlasKey {
-    Glyph(char, u16, u32),
+    /// (glyph id, face, size bits). The face index replaced the character:
+    /// a ligature is one glyph for several characters, so keying the atlas by
+    /// `char` could not represent it, and the weight is now implied by the
+    /// face rather than carried separately.
+    Glyph(u16, u16, u32),
     Icon(u64, u32, u32),
 }
 
@@ -1123,13 +1127,10 @@ impl GpuRenderer {
                     let y_offset = ((rect.height - layout.size.height) * 0.5).max(0.0);
                     for line in &layout.lines {
                         for glyph in &line.glyphs {
-                            let key = AtlasKey::Glyph(
-                                glyph.ch,
-                                style.weight.number(),
-                                style.size.to_bits(),
-                            );
+                            let key =
+                                AtlasKey::Glyph(glyph.id, glyph.face as u16, style.size.to_bits());
                             let entry = self.cached_mask(key).or_else(|| {
-                                let raster = fonts.rasterize(glyph.ch, style);
+                                let raster = fonts.rasterize_glyph(glyph.face, glyph.id, style);
                                 if raster.width == 0 || raster.height == 0 {
                                     return None;
                                 }

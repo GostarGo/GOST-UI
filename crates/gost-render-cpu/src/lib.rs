@@ -34,7 +34,10 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-type GlyphCacheKey = (char, u16, u32);
+/// (face, glyph id, size bits) — the font's own identity for a drawn shape.
+/// It used to be (char, weight, size), which cannot name a ligature: several
+/// characters map to one glyph, and the weight is now implied by the face.
+type GlyphCacheKey = (u16, u16, u32);
 
 struct ClipRegion {
     rect: Rect,
@@ -262,7 +265,7 @@ impl CpuRenderer {
         let y_offset = ((rect.height - layout.size.height) * 0.5).max(0.0);
         for line in &layout.lines {
             for glyph in &line.glyphs {
-                let Some(raster) = self.glyph(glyph.ch, style) else {
+                let Some(raster) = self.glyph(glyph.face, glyph.id, style) else {
                     continue;
                 };
                 let x = rect.x + align_offset + glyph.x + raster.left as f32;
@@ -281,12 +284,19 @@ impl CpuRenderer {
         }
     }
 
-    fn glyph(&mut self, ch: char, style: &gost_core::style::TextStyle) -> Option<RasterizedGlyph> {
-        let key = (ch, style.weight.number(), style.size.to_bits());
+    fn glyph(
+        &mut self,
+        face: usize,
+        id: u16,
+        style: &gost_core::style::TextStyle,
+    ) -> Option<RasterizedGlyph> {
+        // Keyed by font identity, not by character: see `AtlasKey::Glyph` in
+        // the GPU renderer for the same change and the reason for it.
+        let key = (face as u16, id, style.size.to_bits());
         if let Some(cached) = self.glyphs.get(&key) {
             return Some(cached.clone());
         }
-        let raster = self.fonts.rasterize(ch, style);
+        let raster = self.fonts.rasterize_glyph(face, id, style);
         if raster.width == 0 || raster.height == 0 {
             return None;
         }

@@ -592,6 +592,13 @@ impl Element {
         if let Some(text) = &mut self.text {
             text.style.nowrap = true;
         }
+        // A label that cannot wrap must not shrink either, or the two
+        // guarantees cancel: taffy clips the run at whatever width the row
+        // had left, and the text silently loses its tail. This was invisible
+        // until text metrics were corrected (ADR-027): `list-row-meta` needed
+        // 39.8 px in a 39.0 px box, and with the old 0.826x metric it looked
+        // like it had 6 px of slack it never had.
+        self.style.flex_shrink = 0.0;
         self
     }
 
