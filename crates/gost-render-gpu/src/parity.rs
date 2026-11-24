@@ -23,11 +23,13 @@
 //!    global ceiling covering every divergence cannot catch anything, and that
 //!    is the shape of a tolerance that exists to be passed.
 //!
-//! Eleven of the fourteen cases assert parity at the antialiasing floor. They
-//! got there in two steps: the compositing space was unified first (both
-//! backends now blend in encoded sRGB, matching `Color`, `Color::lerp`, CSS and
-//! tiny-skia), and the shader's gradient stop map was corrected second. Before
-//! those, six cases carried a divergence and the corpus could not tell a
+//! Twelve of the fourteen cases assert parity at the antialiasing floor. They
+//! got there in three steps: the compositing space was unified (both backends
+//! now blend in encoded sRGB, matching `Color`, `Color::lerp`, CSS and
+//! tiny-skia), the shader's gradient stop map was corrected, and glyph origins
+//! are now snapped to whole pixels on both paths — after which `text-latin`
+//! measures zero difference on every pixel, not "close enough". Before those
+//! steps six cases carried a divergence and the corpus could not tell a
 //! regression from a known difference.
 
 use gost_core::geometry::{Corners, Point, Rect, Size};
@@ -63,14 +65,16 @@ impl Case {
     #[must_use]
     pub fn limits(&self) -> (usize, u8) {
         match self.name {
+            // Measured pixel-identical. A shared antialiasing budget of 128 for
+            // these would hide a regression of up to 128 px, so they get the
+            // tightest gate the measurement allows.
+            "text-latin" | "text-cyrillic" | "icon" => (16, 16),
             // Hand-placed edges: strokes with joins and mitres against an SDF
             // band subtraction.
             "stroke" => (816, 255),
             // Two different blur kernels; the only case that spends interior
             // budget.
             "shadow" => (2_600, 192),
-            // Fractional pen positions on the GPU against rounded ones on CPU.
-            "text-latin" => (256, 224),
             // Everything else asserts parity at the antialiasing floor.
             _ => (128, 128),
         }
@@ -242,12 +246,7 @@ pub fn corpus() -> Vec<Case> {
         Case {
             name: "text-latin",
             what: "glyph placement must come from the same shaper on both paths",
-            known: Some(
-                "subpixel placement, not colour: the CPU path rounds a glyph's pen position to \
-                 whole pixels before blending, the GPU path keeps it fractional and samples the \
-                 atlas there. Blocky glyphs agree (interior 0 and text-cyrillic is strict), \
-                 partial coverage on stems differs by up to 161 levels",
-            ),
+            known: None,
             interior_limit: 0,
             scene: scene_of(vec![Primitive::Text {
                 rect: Rect::new(8.0, 40.0, 144.0, 30.0),

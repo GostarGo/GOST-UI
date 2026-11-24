@@ -1218,8 +1218,17 @@ impl GpuRenderer {
                             let Some(entry) = entry else {
                                 continue;
                             };
-                            let gx = rect.x + align + glyph.x + entry.left as f32;
-                            let gy = rect.y + y_offset + line.baseline + entry.top as f32;
+                            // Snap the glyph origin to whole pixels, as the
+                            // CPU path does (`x.round()` before blending). Two
+                            // reasons, and the second is the parity one:
+                            // crisp text is the conventional result of
+                            // rasterizing a hinted mask, and a fractional
+                            // origin makes the atlas sample land between
+                            // texels, so the same glyph came out blurrier
+                            // here than there. `text-latin` measured 161
+                            // levels of difference on stems from this alone.
+                            let gx = (rect.x + align + glyph.x + entry.left as f32).round();
+                            let gy = (rect.y + y_offset + line.baseline + entry.top as f32).round();
                             let (clip_rect, clip_radius) = clip_values(&clips);
                             texts.push(TextInstance {
                                 rect: [gx, gy, entry.width as f32, entry.height as f32],
