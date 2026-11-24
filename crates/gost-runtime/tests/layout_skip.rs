@@ -286,3 +286,70 @@ fn text_wraps_to_the_available_width() {
         "a short string must stay one line, got {single}"
     );
 }
+
+/// A text leaf's box must be at least as wide as the ink it holds.
+///
+/// The bug this pins: Taffy's default `use_rounding` snapped every resolved
+/// box to a whole pixel, and a label whose measured width was 39.46 px got a
+/// 39.00 px box — the last column of its own glyphs was clipped by the
+/// rounding, at any container width, even a roomy one. The fix ceils the
+/// measured size before Taffy can round it, and this test would have caught
+/// the original by property rather than by screenshot.
+#[test]
+fn text_leaves_are_never_narrower_than_their_ink() {
+    let theme = Theme::dark();
+    // Deliberately fractional widths: "128 мс" measures 39.46 px, and the
+    // list row below reaches for a kerned pair whose sum is not an integer.
+    let mut column = Column::new()
+        .gap(8.0)
+        .padding(16.0)
+        .child(Text::new("Wave length").size(14.0).nowrap())
+        .child(Text::new("128 мс").size(12.0).nowrap())
+        .child(Text::new("Ежедневные задачи и встречи").size(13.0).nowrap())
+        .child(Text::new("привет мир").size(16.0).nowrap());
+    for index in 0..12 {
+        column = column.child(ListRow::new(format!("Строка {index:02}")).meta("128 мс"));
+    }
+
+    let screen = column.build(&theme);
+    let mut runtime = UiRuntime::new(Size::new(393.0, 852.0), Theme::dark());
+    runtime.prepare(screen).expect("prepare");
+    runtime.paint_cpu().expect("paint");
+
+    let mut checked = 0;
+    let fonts = runtime.fonts();
+    for node in runtime.tree().iter() {
+        let Some(content) = node.text.as_ref() else {
+            continue;
+        };
+        // Natural (unconstrained) width of the same text at the same style.
+        let natural = fonts.layout(&content.text, &content.style, None).size.width;
+        assert!(
+            node.rect.width + 0.01 >= natural,
+            "{} {:?}: box {:.2} is narrower than its ink {:.2} — text will be clipped",
+            node.tag,
+            content.text,
+            node.rect.width,
+            natural
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 16,
+        "the screen should contain that many text leaves, got {checked}"
+    );
+    // The property is non-trivial: at least one measured width here is
+    // fractional, otherwise the assertion above would pass under rounding too.
+    let fractional = fonts
+        .layout(
+            "128 мс",
+            &gost_core::style::TextStyle::new(12.0).nowrap(true),
+            None,
+        )
+        .size
+        .width;
+    assert!(
+        (fractional - fractional.round()).abs() > 0.2,
+        "fixture lost its teeth: expected a fractional width, got {fractional:.3}"
+    );
+}

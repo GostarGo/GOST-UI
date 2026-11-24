@@ -106,23 +106,43 @@ impl LayoutEngine {
                 match context {
                     Some(context) => {
                         measured_leaves += 1;
-                        let max_width =
+                        let max_width = if context.style.nowrap {
+                            // A leaf that cannot wrap must report its
+                            // real content width. Handing it the
+                            // available space made the measure answer
+                            // "whatever fits", which silently clipped the
+                            // last glyph of a label by a sub-pixel amount
+                            // and let it happen even with flex_shrink = 0
+                            // (the measure, not flex, did the clamping).
+                            // CSS has the same rule: `white-space: nowrap`
+                            // overflows instead of lying about its width.
+                            None
+                        } else {
                             inputs
                                 .known_dimensions
                                 .width
                                 .or(match inputs.available_space.width {
                                     AvailableSpace::Definite(width) => Some(width),
                                     _ => None,
-                                });
+                                })
+                        };
                         let measured: MeasuredText =
                             measurer.measure(&context.text, &context.style, max_width);
+                        // Ceil, not round: Taffy's default `use_rounding`
+                        // snaps every box to whole pixels, and a fractional
+                        // 39.46 px label snapped to 39.00 clipped the last
+                        // column of its own ink. Rounding *down* an ink box is
+                        // never acceptable; rounding up costs at most one
+                        // pixel and keeps the whole glyph visible. The width
+                        // must be ceiled before Taffy sees it, because the
+                        // rounding happens later and we cannot undo it here.
                         compute_leaf_layout(
                             inputs,
                             style,
                             |_, _| 0.0,
                             |known, _| TaffySize {
-                                width: known.width.unwrap_or(measured.size.width),
-                                height: known.height.unwrap_or(measured.size.height),
+                                width: known.width.unwrap_or(measured.size.width.ceil()),
+                                height: known.height.unwrap_or(measured.size.height.ceil()),
                             },
                         )
                     }

@@ -110,6 +110,20 @@
       "primitives_painted": 4,
       "damage_area": 21620.0,
       "note": "damage grew 18400 -> 21620 px^2 (+17.5%) because text is now measured from the font's own advances instead of 0.826x of them; locality counters are unchanged, so this is a wider repaint of the same change, not a regression."
+    },
+    {
+      "stage": "A5.1 (leaf boxes ceil'd: ink is never clipped by layout rounding)",
+      "built_nodes": 0,
+      "new_nodes": 0,
+      "dropped_nodes": 0,
+      "rebuilt_nodes": 1,
+      "measured_leaves": 9,
+      "layout_nodes_written": 29,
+      "layout_nodes_changed": 5,
+      "primitives_built": 100,
+      "primitives_painted": 4,
+      "damage_area": 21808.0,
+      "note": "21620 -> 21808 px^2 (+0.9%) because a text leaf's box is now rounded up instead of to nearest; the repaint region grew by less than a pixel per edge."
     }
   ],
   "measured": {
@@ -127,7 +141,7 @@
     "primitives_built": 100,
     "primitives_painted": 4,
     "full_damage": false,
-    "damage_area": 21620.0
+    "damage_area": 21808.0
   },
   "gate_max": {
     "built_nodes": 3,
