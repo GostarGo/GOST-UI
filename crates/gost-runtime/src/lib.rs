@@ -802,15 +802,19 @@ impl UiRuntime {
             Some((id, state.displayed(), state.displayed_caret(), style, rect))
         });
         if let Some((focused, text, index, style, rect)) = caret {
-            // Offset by the advance of everything before the caret. Summing
-            // per-character advances is exact for the fonts shipped today and
-            // wrong for combining sequences and complex scripts; cluster-
-            // accurate placement arrives with the shaper (package A5), and
-            // docs/RENDERING.md says so rather than leaving it implied.
-            let mut offset = 0.0_f32;
-            for ch in text.chars().take(index) {
-                offset += self.fonts.advance(ch, &style);
-            }
+            // The offset comes from the *shaped layout*, at the cluster that
+            // starts at the caret's character. The previous version summed
+            // per-character advances, which ignores kerning entirely: for
+            // "Wave" the naive sum is ~1.4 px short by the third character,
+            // so the caret visibly detached from the text it was inside.
+            // Byte-vs-character conversion lives inside `glyph_offset_for_char`
+            // and nowhere else, because that mix puts the caret mid-letter for
+            // every two-byte script.
+            let offset = self
+                .fonts
+                .glyph_offset_for_char(&text, &style, index, Some(rect.width))
+                .map(|(_, x)| x)
+                .unwrap_or(0.0);
             let height = rect.height.clamp(12.0, 24.0);
             let line = gost_core::Rect::new(
                 rect.x + offset + 1.0,

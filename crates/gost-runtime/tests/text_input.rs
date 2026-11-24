@@ -655,3 +655,84 @@ fn disabling_the_focused_node_moves_focus() {
         "a disabled control must not keep keyboard focus"
     );
 }
+
+/// The caret must sit where the shaped text says, not where a sum of
+/// per-character advances pretends it is.
+///
+/// Kerning is the measurable difference: summing isolated advances ignores
+/// pair adjustments, so a caret computed that way drifts backwards through a
+/// word. Asserting equality with the layout's own cluster boundary is what
+/// keeps the two implementations from silently diverging again.
+#[test]
+fn caret_lands_on_the_shaped_cluster_boundary() {
+    let theme = Theme::dark();
+    let mut runtime = UiRuntime::new(VIEWPORT, theme.clone());
+    let text = "Wave length";
+    let screen = Column::new()
+        .gap(8.0)
+        .padding(16.0)
+        .child(TextField::new("поле").value(text.to_string()))
+        .build(&theme);
+    runtime.prepare(screen).expect("prepare");
+    runtime.paint_cpu().expect("paint");
+    let field = focus_the_field(&mut runtime);
+
+    let style = gost_core::style::TextStyle::new(14.0);
+    for index in 1..text.chars().count() {
+        let shaped_x = runtime
+            .fonts()
+            .glyph_offset_for_char(text, &style, index, None)
+            .map(|(_, x)| x)
+            .expect("layout has the position");
+        let naive: f32 = text
+            .chars()
+            .take(index)
+            .map(|ch| runtime.fonts().advance(ch, &style))
+            .sum();
+        // The proof that this test is about something: the two methods really
+        // do disagree on kerned text, otherwise the assertion below would be
+        // vacuous.
+        if index >= 3 {
+            assert!(
+                (shaped_x - naive).abs() > 0.2,
+                "fixture lost its teeth: shaped {shaped_x:.3} == naive {naive:.3} at {index}"
+            );
+        }
+        // Drive the caret and read back where it was drawn.
+        let state = runtime
+            .input_state_mut(field)
+            .expect("editable state")
+            .clone();
+        drop(state);
+        runtime.input_state_mut(field).expect("state").caret = index;
+        runtime.input_state_mut(field).expect("state").anchor = index;
+        runtime.restage().expect("restage");
+        runtime.paint_cpu().expect("paint");
+
+        let caret = runtime
+            .scene()
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                gost_render::Primitive::Fill { rect, .. } if (rect.width - 2.0).abs() < 0.01 => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .next_back()
+            .expect("a caret primitive");
+        let value_node = runtime
+            .tree()
+            .get(field)
+            .and_then(|node| node.children.first())
+            .copied()
+            .expect("value child");
+        let box_x = runtime.painted_rect(value_node).expect("rect").x;
+        let drawn = caret.x - box_x - 1.0;
+        assert!(
+            (drawn - shaped_x).abs() < 0.51,
+            "caret at {index} drawn at {drawn:.3}, shaped cluster at {shaped_x:.3} \
+             (naive would be {naive:.3})"
+        );
+    }
+}
