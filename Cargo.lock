@@ -1026,6 +1026,7 @@ dependencies = [
  "bytemuck",
  "gost-core",
  "gost-render",
+ "gost-render-cpu",
  "gost-text",
  "png",
  "pollster",

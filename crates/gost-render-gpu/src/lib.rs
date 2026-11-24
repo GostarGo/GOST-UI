@@ -9,6 +9,7 @@ use std::path::Path;
 use gost_core::geometry::Rect;
 use gost_core::path::{IconData, PathCommand};
 use gost_core::{Color, Size};
+pub mod parity;
 pub mod surface;
 
 pub use surface::GpuSurface;
@@ -292,6 +293,30 @@ mod tests {
         }
     }
 
+    /// The WGSL instance and the Rust struct are two descriptions of one
+    /// memory layout, and nothing in the compiler connects them: a field added
+    /// on one side only makes the shader read garbage, silently, on GPUs that
+    /// happen to have room. This test is the connection.
+    #[test]
+    fn rect_instance_layout_matches_shader() {
+        assert_eq!(
+            std::mem::size_of::<RectInstance>(),
+            160,
+            "the rect shader reads offsets 0..160; if this changes, the              VertexAttribute offsets and the WGSL struct must change with it"
+        );
+        assert_eq!(std::mem::offset_of!(RectInstance, rect), 0);
+        assert_eq!(std::mem::offset_of!(RectInstance, fill), 16);
+        assert_eq!(std::mem::offset_of!(RectInstance, fill2), 32);
+        assert_eq!(std::mem::offset_of!(RectInstance, fill3), 48);
+        assert_eq!(std::mem::offset_of!(RectInstance, gradient), 64);
+        assert_eq!(std::mem::offset_of!(RectInstance, border), 80);
+        assert_eq!(std::mem::offset_of!(RectInstance, clip_rect), 96);
+        assert_eq!(std::mem::offset_of!(RectInstance, radii), 112);
+        assert_eq!(std::mem::offset_of!(RectInstance, border_width), 128);
+        assert_eq!(std::mem::offset_of!(RectInstance, clip_radius), 132);
+        assert_eq!(std::mem::offset_of!(RectInstance, gradient2), 144);
+    }
+
     #[test]
     fn headless_clear_works() {
         let Some(context) = test_context() else {
@@ -333,10 +358,22 @@ struct RectInstance {
     gradient: [f32; 4],
     border: [f32; 4],
     clip_rect: [f32; 4],
-    radius: f32,
+    /// (top_left, top_right, bottom_right, bottom_left). A single scalar used
+    /// to be passed — the maximum of the four — which silently rounded every
+    /// other corner to it; the parity corpus caught that as 172 wrong pixels
+    /// and a 255-level difference on one case.
+    radii: [f32; 4],
     border_width: f32,
     clip_radius: f32,
-    _pad: [f32; 3],
+    /// Explicit padding, not a compiler courtesy: a Rust `[f32; 4]` has an
+    /// alignment of 4 while a WGSL `vec4` requires 16, so without these two
+    /// floats `gradient2` lands at 140 and the shader reads past the instance
+    /// row. `rect_instance_layout_matches_shader` is what keeps the two
+    /// descriptions honest about it.
+    _pad: [f32; 2],
+    /// Extra gradient parameters that do not fit in `gradient`: linear start
+    /// point (xy) and sweep angles (xy), in the rect's local space.
+    gradient2: [f32; 4],
 }
 
 #[repr(C)]
@@ -497,13 +534,14 @@ struct Instance {
   @location(0) rect: vec4<f32>,
   @location(1) fill: vec4<f32>,
   @location(2) border: vec4<f32>,
-  @location(3) radius: f32,
+  @location(3) radii: vec4<f32>,
   @location(4) border_width: f32,
   @location(5) fill2: vec4<f32>,
   @location(6) gradient: vec4<f32>,
   @location(7) fill3: vec4<f32>,
   @location(8) clip_rect: vec4<f32>,
   @location(9) clip_radius: f32,
+  @location(11) gradient2: vec4<f32>,
 };
 struct Out {
   @builtin(position) pos: vec4<f32>,
@@ -511,7 +549,7 @@ struct Out {
   @location(1) size: vec2<f32>,
   @location(2) fill: vec4<f32>,
   @location(3) border: vec4<f32>,
-  @location(4) radius: f32,
+  @location(4) radii: vec4<f32>,
   @location(5) border_width: f32,
   @location(6) fill2: vec4<f32>,
   @location(7) gradient: vec4<f32>,
@@ -519,6 +557,7 @@ struct Out {
   @location(9) clip_rect: vec4<f32>,
   @location(10) clip_radius: f32,
   @location(11) world: vec2<f32>,
+  @location(12) gradient2: vec4<f32>,
 };
 
 fn clip_mask(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
@@ -545,7 +584,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Out {
   out.size = inst.rect.zw;
   out.fill = inst.fill;
   out.border = inst.border;
-  out.radius = inst.radius;
+  out.radii = inst.radii;
   out.border_width = inst.border_width;
   out.fill2 = inst.fill2;
   out.gradient = inst.gradient;
@@ -553,6 +592,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Out {
   out.clip_rect = inst.clip_rect;
   out.clip_radius = inst.clip_radius;
   out.world = p;
+  out.gradient2 = inst.gradient2;
   return out;
 }
 
@@ -561,23 +601,56 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
   let clip_a = clip_mask(in.world, in.clip_rect, in.clip_radius);
   if clip_a <= 0.001 { return vec4<f32>(0.0); }
   let half = in.size * 0.5;
-  let r = min(in.radius, min(half.x, half.y));
+  // Per-corner radius. The SDF is exact inside each quadrant; at the
+  // mid-lines between quadrants with very different radii the distance can
+  // step, which is the price of doing this in one tap and is why the corpus
+  // keeps an asymmetric-radius case.
+  let right = in.local.x > half.x;
+  let bottom = in.local.y > half.y;
+  var r = select(in.radii.x, in.radii.y, right);
+  r = select(r, in.radii.z, right && bottom);
+  r = select(r, in.radii.w, bottom && !right);
+  r = min(r, min(half.x, half.y));
   let p = abs(in.local - half) - (half - vec2<f32>(r));
   let d = length(max(p, vec2<f32>(0.0))) + min(max(p.x, p.y), 0.0) - r;
   let outer = 1.0 - smoothstep(-1.0, 1.0, d);
-  let inner = 1.0 - smoothstep(-1.0, 1.0, d + in.border_width);
-  let border_a = clamp(outer - inner, 0.0, 1.0) * in.border.a;
+  // The stroke is centred on the shape's edge, like the CPU path's
+  // `stroke_path` (tiny-skia strokes are centred by definition). The band
+  // used to lie entirely inside, which moved every border by half its width
+  // and showed up as 656 mismatched pixels in the parity corpus.
+  let hw = in.border_width * 0.5;
+  let inner = 1.0 - smoothstep(-1.0, 1.0, d + hw);
+  let band = 1.0 - smoothstep(-1.0, 1.0, d - hw);
+  let border_a = clamp(band - inner, 0.0, 1.0) * in.border.a;
+  // Gradient parameterisation in the rect's LOCAL pixel space, which is the
+  // space the CPU path uses (tiny-skia gets `transform = translate(rect.xy)`
+  // and the points as given). Three separate defects lived here: linear was
+  // a fixed 45-degree ramp regardless of start/end, radial was normalised by
+  // the rect size (wrong for non-square rects), and sweep was not implemented
+  // at all - `paint_stops` sent kind 0, so a sweep rendered as a flat fill of
+  // its last stop.
   var t = 0.0;
   if in.gradient.x > 0.5 && in.gradient.x < 1.5 {
-    t = clamp((in.local.x / max(in.size.x, 1.0) + in.local.y / max(in.size.y, 1.0)) * 0.5, 0.0, 1.0);
-  } else if in.gradient.x >= 1.5 {
-    let p = in.local / max(in.size, vec2<f32>(1.0));
-    let c = in.gradient.yz / max(in.size, vec2<f32>(1.0));
-    t = clamp(
-      distance(p, c) / max(in.gradient.w / max(in.size.x, in.size.y), 0.001),
-      0.0,
-      1.0
-    );
+    let dir = in.gradient.yz;
+    let len = max(in.gradient.w, 0.001);
+    t = clamp(dot(in.local - in.gradient2.xy, normalize(dir)) / len, 0.0, 1.0);
+  } else if in.gradient.x > 1.5 && in.gradient.x < 2.5 {
+    t = clamp(distance(in.local, in.gradient.yz) / max(in.gradient.w, 0.001), 0.0, 1.0);
+  } else if in.gradient.x > 2.5 {
+    // `from` is a reserved word in WGSL, which the shader compiler discovers
+    // at runtime, not at build time.
+    let angle_start = in.gradient2.x;
+    let angle_end = in.gradient2.y;
+    let angle = atan2(in.local.y - in.gradient.y, in.local.x - in.gradient.z) * 57.29578;
+    let span = angle_end - angle_start;
+    var relative = angle - angle_start;
+    if (span > 0.0) {
+      while (relative < 0.0) { relative = relative + 360.0; }
+      t = clamp(relative / max(span, 0.001), 0.0, 1.0);
+    } else {
+      while (relative > 0.0) { relative = relative - 360.0; }
+      t = clamp(relative / min(span, -0.001), 0.0, 1.0);
+    }
   }
   let fill = select(mix(in.fill, in.fill2, t * 2.0), mix(in.fill2, in.fill3, (t - 0.5) * 2.0), t >= 0.5);
   let fill_a = inner * fill.a;
@@ -850,19 +923,24 @@ impl GpuRenderer {
                     shader_location: 8,
                 },
                 wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
+                    format: wgpu::VertexFormat::Float32x4,
                     offset: 112,
                     shader_location: 3,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32,
-                    offset: 116,
+                    offset: 128,
                     shader_location: 4,
                 },
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32,
-                    offset: 120,
+                    offset: 132,
                     shader_location: 9,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset: 144,
+                    shader_location: 11,
                 },
             ],
         })];
@@ -1033,7 +1111,7 @@ impl GpuRenderer {
                     radius,
                     paint,
                 } => {
-                    let (fill, fill2, fill3, gradient) = paint_stops(paint);
+                    let (fill, fill2, fill3, gradient, gradient2) = paint_stops(paint);
                     let (clip_rect, clip_radius) = clip_values(&clips);
                     rects.push(RectInstance {
                         rect: [rect.x, rect.y, rect.width, rect.height],
@@ -1043,14 +1121,11 @@ impl GpuRenderer {
                         gradient,
                         border: [0.0; 4],
                         clip_rect,
-                        radius: radius
-                            .top_left
-                            .max(radius.top_right)
-                            .max(radius.bottom_left)
-                            .max(radius.bottom_right),
+                        radii: corner_radii(radius),
                         border_width: 0.0,
                         clip_radius,
-                        _pad: [0.0; 3],
+                        _pad: [0.0; 2],
+                        gradient2,
                     });
                 }
                 Primitive::Stroke {
@@ -1072,14 +1147,11 @@ impl GpuRenderer {
                                 .with_alpha_f32(f32::from(border.color.a) / 255.0 * opacity),
                         ),
                         clip_rect,
-                        radius: radius
-                            .top_left
-                            .max(radius.top_right)
-                            .max(radius.bottom_left)
-                            .max(radius.bottom_right),
+                        radii: corner_radii(radius),
                         border_width: border.width,
                         clip_radius,
-                        _pad: [0.0; 3],
+                        _pad: [0.0; 2],
+                        gradient2: [0.0; 4],
                     });
                 }
                 Primitive::Icon {
@@ -1194,10 +1266,15 @@ impl GpuRenderer {
                                 gradient: [0.0; 4],
                                 border: [0.0; 4],
                                 clip_rect,
-                                radius: base_radius + grow,
+                                // A shadow's own radius, all four corners:
+                                // the blur ring is built from a single value
+                                // upstream, so there is nothing per-corner to
+                                // preserve here.
+                                radii: [base_radius + grow; 4],
                                 border_width: 0.0,
                                 clip_radius,
-                                _pad: [0.0; 3],
+                                _pad: [0.0; 2],
+                                gradient2: [0.0; 4],
                             });
                         }
                     }
@@ -1407,17 +1484,35 @@ fn mix_color(a: Color, b: Color, t: f32) -> Color {
     Color::rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a))
 }
 
-fn paint_stops(paint: &Paint) -> (Color, Color, Color, [f32; 4]) {
+/// Corner radii in the order the shader reads them.
+fn corner_radii(radius: &gost_core::geometry::Corners) -> [f32; 4] {
+    [
+        radius.top_left,
+        radius.top_right,
+        radius.bottom_right,
+        radius.bottom_left,
+    ]
+}
+
+fn paint_stops(paint: &Paint) -> (Color, Color, Color, [f32; 4], [f32; 4]) {
     match paint {
-        Paint::Solid(color) => (*color, *color, *color, [0.0; 4]),
-        Paint::Gradient(gost_core::paint::Gradient::Linear { stops, .. }) => {
+        Paint::Solid(color) => (*color, *color, *color, [0.0; 4], [0.0; 4]),
+        Paint::Gradient(gost_core::paint::Gradient::Linear { start, end, stops }) => {
             let first = stops.first().map(|s| s.color).unwrap_or(Color::TRANSPARENT);
             let last = stops.last().map(|s| s.color).unwrap_or(first);
             let middle = stops
                 .get(stops.len() / 2)
                 .map(|s| s.color)
                 .unwrap_or_else(|| mix_color(first, last, 0.5));
-            (first, middle, last, [1.0, 0.0, 0.0, 0.0])
+            let direction = [end.x - start.x, end.y - start.y];
+            let length = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
+            (
+                first,
+                middle,
+                last,
+                [1.0, direction[0], direction[1], length],
+                [start.x, start.y, 0.0, 0.0],
+            )
         }
         Paint::Gradient(gost_core::paint::Gradient::Radial {
             center,
@@ -1430,11 +1525,36 @@ fn paint_stops(paint: &Paint) -> (Color, Color, Color, [f32; 4]) {
                 .get(stops.len() / 2)
                 .map(|s| s.color)
                 .unwrap_or_else(|| mix_color(first, last, 0.5));
-            (first, middle, last, [2.0, center.x, center.y, *radius])
+            (
+                first,
+                middle,
+                last,
+                [2.0, center.x, center.y, *radius],
+                [0.0; 4],
+            )
         }
-        Paint::Gradient(gost_core::paint::Gradient::Sweep { stops, .. }) => {
-            let last = stops.last().map(|s| s.color).unwrap_or(Color::TRANSPARENT);
-            (last, last, last, [0.0; 4])
+        Paint::Gradient(gost_core::paint::Gradient::Sweep {
+            center,
+            start_angle,
+            end_angle,
+            stops,
+        }) => {
+            let first = stops.first().map(|s| s.color).unwrap_or(Color::TRANSPARENT);
+            let last = stops.last().map(|s| s.color).unwrap_or(first);
+            let middle = stops
+                .get(stops.len() / 2)
+                .map(|s| s.color)
+                .unwrap_or_else(|| mix_color(first, last, 0.5));
+            // Kind 3 now, instead of the previous [0.0; 4] which the shader
+            // read as "solid": a sweep gradient used to paint its last stop
+            // flat across the whole shape.
+            (
+                first,
+                middle,
+                last,
+                [3.0, center.x, center.y, 0.0],
+                [*start_angle, *end_angle, 0.0, 0.0],
+            )
         }
     }
 }

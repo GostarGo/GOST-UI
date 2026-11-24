@@ -30,3 +30,8 @@ wgpu = { workspace = true, features = ["dx12", "vulkan"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 wgpu = { workspace = true, features = ["vulkan"] }
+
+# Parity tests need the CPU renderer to compare against. No cycle:
+# gost-render-cpu depends on core/text/render, never on this crate.
+[dev-dependencies]
+gost-render-cpu.workspace = true
