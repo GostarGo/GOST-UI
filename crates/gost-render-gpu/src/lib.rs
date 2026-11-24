@@ -95,7 +95,7 @@ pub fn clear_to_rgba(context: &GpuContext, size: Size, color: Color) -> Result<V
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba8UnormSrgb,
+        format: TextureFormat::Rgba8Unorm,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
     });
@@ -1115,9 +1115,9 @@ impl GpuRenderer {
                     let (clip_rect, clip_radius) = clip_values(&clips);
                     rects.push(RectInstance {
                         rect: [rect.x, rect.y, rect.width, rect.height],
-                        fill: to_linear(fill),
-                        fill2: to_linear(fill2),
-                        fill3: to_linear(fill3),
+                        fill: to_shader(fill),
+                        fill2: to_shader(fill2),
+                        fill3: to_shader(fill3),
                         gradient,
                         border: [0.0; 4],
                         clip_rect,
@@ -1141,7 +1141,7 @@ impl GpuRenderer {
                         fill2: [0.0; 4],
                         fill3: [0.0; 4],
                         gradient: [0.0; 4],
-                        border: to_linear(
+                        border: to_shader(
                             border
                                 .color
                                 .with_alpha_f32(f32::from(border.color.a) / 255.0 * opacity),
@@ -1174,7 +1174,7 @@ impl GpuRenderer {
                         texts.push(TextInstance {
                             rect: [rect.x, rect.y, rect.width, rect.height],
                             uv: entry.uv,
-                            color: to_linear(color),
+                            color: to_shader(color),
                             clip_rect,
                             clip_radius,
                             _pad: [0.0; 3],
@@ -1224,7 +1224,7 @@ impl GpuRenderer {
                             texts.push(TextInstance {
                                 rect: [gx, gy, entry.width as f32, entry.height as f32],
                                 uv: entry.uv,
-                                color: to_linear(
+                                color: to_shader(
                                     color.with_alpha_f32(f32::from(color.a) / 255.0 * opacity),
                                 ),
                                 clip_rect,
@@ -1260,9 +1260,9 @@ impl GpuRenderer {
                                     rect.width + grow * 2.0,
                                     rect.height + grow * 2.0,
                                 ],
-                                fill: to_linear(color),
-                                fill2: to_linear(color),
-                                fill3: to_linear(color),
+                                fill: to_shader(color),
+                                fill2: to_shader(color),
+                                fill3: to_shader(color),
                                 gradient: [0.0; 4],
                                 border: [0.0; 4],
                                 clip_rect,
@@ -1392,7 +1392,11 @@ pub fn render_scene_headless(
 ) -> Result<Vec<u8>, GpuError> {
     let width = size.width.max(1.0) as u32;
     let height = size.height.max(1.0) as u32;
-    let format = TextureFormat::Rgba8UnormSrgb;
+    // Non-sRGB on purpose: the shader now emits encoded values, and blending
+    // must happen on them. An sRGB target would decode on read, blend in
+    // linear space and encode on write, which is exactly the divergence this
+    // change removes (see `to_shader`).
+    let format = TextureFormat::Rgba8Unorm;
     let texture = context.device.create_texture(&TextureDescriptor {
         label: Some("gost-gpu-scene"),
         size: Extent3d {
@@ -1494,16 +1498,37 @@ fn corner_radii(radius: &gost_core::geometry::Corners) -> [f32; 4] {
     ]
 }
 
+/// The three stops the shader understands, derived from however many the
+/// caller supplied.
+///
+/// The shader evaluates a piecewise-linear ramp through `fill` at t=0,
+/// `fill2` at t=0.5 and `fill3` at t=1 - it cannot do more without a storage
+/// buffer per instance. So the middle stop has to be manufactured, and the
+/// manufacturing was previously `stops[len / 2]`, which for a **two-stop**
+/// gradient returns the *last* colour: the shader then reached the final
+/// colour at t=0.5 and painted the outer half flat. Two-stop gradients are the
+/// common case, which is why `radial-gradient` measured worse after the
+/// compositing fix instead of better (mean 12.64 against a CPU path that ramps
+/// the whole way).
+fn three_stops(stops: &[gost_core::GradientStop]) -> (Color, Color, Color) {
+    let first = stops
+        .first()
+        .map(|stop| stop.color)
+        .unwrap_or(Color::TRANSPARENT);
+    let last = stops.last().map(|stop| stop.color).unwrap_or(first);
+    if stops.len() >= 3 {
+        (first, stops[stops.len() / 2].color, last)
+    } else {
+        // Two stops (or one): the mid-ramp colour keeps the map linear.
+        (first, mix_color(first, last, 0.5), last)
+    }
+}
+
 fn paint_stops(paint: &Paint) -> (Color, Color, Color, [f32; 4], [f32; 4]) {
     match paint {
         Paint::Solid(color) => (*color, *color, *color, [0.0; 4], [0.0; 4]),
         Paint::Gradient(gost_core::paint::Gradient::Linear { start, end, stops }) => {
-            let first = stops.first().map(|s| s.color).unwrap_or(Color::TRANSPARENT);
-            let last = stops.last().map(|s| s.color).unwrap_or(first);
-            let middle = stops
-                .get(stops.len() / 2)
-                .map(|s| s.color)
-                .unwrap_or_else(|| mix_color(first, last, 0.5));
+            let (first, middle, last) = three_stops(stops);
             let direction = [end.x - start.x, end.y - start.y];
             let length = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
             (
@@ -1519,12 +1544,7 @@ fn paint_stops(paint: &Paint) -> (Color, Color, Color, [f32; 4], [f32; 4]) {
             radius,
             stops,
         }) => {
-            let first = stops.first().map(|s| s.color).unwrap_or(Color::TRANSPARENT);
-            let last = stops.last().map(|s| s.color).unwrap_or(first);
-            let middle = stops
-                .get(stops.len() / 2)
-                .map(|s| s.color)
-                .unwrap_or_else(|| mix_color(first, last, 0.5));
+            let (first, middle, last) = three_stops(stops);
             (
                 first,
                 middle,
@@ -1539,12 +1559,7 @@ fn paint_stops(paint: &Paint) -> (Color, Color, Color, [f32; 4], [f32; 4]) {
             end_angle,
             stops,
         }) => {
-            let first = stops.first().map(|s| s.color).unwrap_or(Color::TRANSPARENT);
-            let last = stops.last().map(|s| s.color).unwrap_or(first);
-            let middle = stops
-                .get(stops.len() / 2)
-                .map(|s| s.color)
-                .unwrap_or_else(|| mix_color(first, last, 0.5));
+            let (first, middle, last) = three_stops(stops);
             // Kind 3 now, instead of the previous [0.0; 4] which the shader
             // read as "solid": a sweep gradient used to paint its last stop
             // flat across the whole shape.
@@ -1559,19 +1574,20 @@ fn paint_stops(paint: &Paint) -> (Color, Color, Color, [f32; 4], [f32; 4]) {
     }
 }
 
-fn to_linear(color: Color) -> [f32; 4] {
-    let channel = |value: u8| {
-        let value = f32::from(value) / 255.0;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    [
-        channel(color.r),
-        channel(color.g),
-        channel(color.b),
-        f32::from(color.a) / 255.0,
-    ]
+/// Encoded sRGB values, exactly as the `Color` type stores them.
+///
+/// This used to be `to_linear`: decode to linear light, let the sRGB render
+/// target encode on write, which made the hardware blend in linear space. That
+/// is physically correct and product-wrong here, because everything else in
+/// this project works in encoded sRGB: `Color` is raw sRGB bytes,
+/// `Color::lerp` documents itself as "linear interpolation in sRGB space", CSS
+/// gradient and alpha semantics are encoded-space, and the CPU path composites
+/// through tiny-skia on encoded bytes. Two backends disagreeing about the
+/// space is the whole reason eleven corpus cases carried a divergence.
+///
+/// Renamed rather than deleted on purpose: the old name stated a conversion
+/// that no longer happens, and a future reader deserves to see that the
+/// decision flipped (ADR-028, "поправка").
+fn to_shader(color: Color) -> [f32; 4] {
+    color.to_f32()
 }

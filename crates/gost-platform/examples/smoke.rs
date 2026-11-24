@@ -108,8 +108,12 @@ impl PlatformApp for Smoke {
 
     fn on_ready(&mut self, backend: &BackendInfo) {
         println!(
-            "smoke: presenter={:?} wgpu={:?} adapter={:?} window={}",
-            backend.presenter, backend.backend, backend.adapter, backend.window_backend
+            "smoke: presenter={:?} wgpu={:?} adapter={:?} window={} format={:?}",
+            backend.presenter,
+            backend.backend,
+            backend.adapter,
+            backend.window_backend,
+            backend.surface_format
         );
         let mut status = self.status.borrow_mut();
         if self.config.require_gpu && !backend.is_gpu() {

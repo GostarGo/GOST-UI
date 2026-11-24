@@ -50,6 +50,14 @@ pub struct BackendInfo {
     /// wgpu backend name (`metal`, `vulkan`, `dx12`, `gles`) when on GPU.
     pub backend: Option<String>,
     pub adapter: Option<String>,
+    /// Swapchain format actually configured, when on GPU.
+    ///
+    /// Reported because the shader emits *encoded* sRGB and therefore needs a
+    /// non-sRGB target: an sRGB swapchain would decode on read and blend in
+    /// linear light, quietly undoing ADR-028. Some compositors offer only
+    /// sRGB formats, so the fallback exists and has to be visible rather than
+    /// assumed.
+    pub surface_format: Option<String>,
     /// Windowing backend winit actually opened (`wayland`, `x11/xcb`, ...).
     pub window_backend: String,
 }
@@ -64,6 +72,7 @@ impl BackendInfo {
             presenter: PresenterKind::Cpu,
             backend: None,
             adapter: None,
+            surface_format: None,
             window_backend: window_backend.into(),
         }
     }
@@ -268,6 +277,7 @@ impl GpuPresenter {
             presenter: PresenterKind::Gpu,
             backend: Some(self.surface.backend_name()),
             adapter: Some(self.surface.adapter_name().to_owned()),
+            surface_format: Some(format!("{:?}", self.surface.surface_format())),
             window_backend,
         }
     }

@@ -29,35 +29,13 @@ use gost_render_gpu::GpuContext;
 use gost_render_gpu::parity::{Case, SCENE_SIZE, corpus, diff};
 use gost_text::FontRegistry;
 
-/// Coverage tolerance for cases with no documented divergence: an AA edge is
-/// roughly the perimeter long, so one level of rounding can flip a handful of
-/// pixels at the threshold. Measured worst among strict cases: 0 (solid,
-/// linear, icon, stacking), 16 (uniform radius), 10 (asymmetric), 93 (clip
-/// edge).
-/// With the interior metric in place, the coverage limit's job changed: it is
-/// an antialiasing budget, not a geometry gate. Measured worst among strict
-/// cases is 93 (a clip edge with a 160 px perimeter), so 128 tolerates a ramp
-/// width difference along such an edge and nothing coarser.
-const STRICT_COVERAGE: usize = 128;
-/// Channel tolerance for strict cases. Measured worst among them: 113
-/// (asymmetric radius), 92 (clip), 74 (uniform radius), 64 (stacking), 40
-/// (solid, linear), 37 (icon). 128 leaves headroom without becoming
-/// meaningless.
-const STRICT_CHANNEL: u8 = 128;
-
-/// Bound for documented divergences — deliberately the same order of
-/// magnitude as the strict limits, so a *worse* divergence still trips.
-const KNOWN_COVERAGE: usize = 2_400;
-
-/// Interior disagreements are not negotiable by default. An antialiasing
-/// difference is a boundary phenomenon by definition, so a pixel well inside a
-/// shape that one backend paints and the other leaves empty means a shape in
-/// the wrong place, a clip applied differently, or a dropped primitive.
-/// Cases may carry a budget only when their divergence is a different
-/// *algorithm* rather than a different result (`shadow`: tiny-skia's box blur
-/// vs an analytic falloff ring, measured 996 px on this machine).
+/// Interior disagreements are not negotiable. An antialiasing difference is a
+/// boundary phenomenon by definition, so a pixel well inside a shape that one
+/// backend paints and the other leaves empty means a shape in the wrong place,
+/// a clip applied differently, or a dropped primitive. A case may carry a
+/// budget only when its divergence is a different *algorithm* rather than a
+/// different result, and that budget lives on the case itself.
 const CONFIDENT_LIMIT: usize = 0;
-const KNOWN_CHANNEL: u8 = 255;
 
 fn context() -> Option<GpuContext> {
     match GpuContext::headless() {
@@ -81,10 +59,7 @@ fn measure(case: &Case, failures: &mut Vec<String>) {
     let gpu = gost_render_gpu::render_scene_headless(&context, &case.scene, SCENE_SIZE, &fonts)
         .expect("gpu render");
     let d = diff(&cpu, &gpu, SCENE_SIZE);
-    let (coverage_limit, channel_limit) = match case.known {
-        None => (STRICT_COVERAGE, STRICT_CHANNEL),
-        Some(_) => (KNOWN_COVERAGE, KNOWN_CHANNEL),
-    };
+    let (coverage_limit, channel_limit) = case.limits();
     // Interior budget is per case and defaults to zero: only a documented
     // difference of *algorithm* may carry a non-zero value (see `Case`).
     let interior_limit = case.interior_limit;

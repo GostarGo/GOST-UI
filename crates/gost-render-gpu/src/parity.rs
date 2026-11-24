@@ -1,7 +1,7 @@
 //! CPU/GPU parity corpus.
 //!
 //! ADR-013 deferred gradients, shadows and clipping on the GPU path. Reading
-//! the code today, all three are implemented — which is exactly the kind of
+//! the code today all three are implemented — which is exactly the kind of
 //! claim that must be *measured* rather than inherited from an ADR, because a
 //! backend that renders "most things" differently is not a fallback, it is a
 //! second product.
@@ -18,20 +18,23 @@
 //!    budget is zero for every case except one whose *algorithm* differs by
 //!    design (`shadow`: a box blur versus an analytic falloff ring).
 //! 2. **edge statistics** — coverage and channel differences at boundaries,
-//!    which antialiasing and compositing space legitimately move. These are
-//!    bounded, and the bound is the measurement plus margin, printed by
-//!    `examples/parity_report`.
+//!    which antialiasing legitimately moves. Each case carries its own bound
+//!    ([`Case::limits`]), derived from the measurement plus margin. A single
+//!    global ceiling covering every divergence cannot catch anything, and that
+//!    is the shape of a tolerance that exists to be passed.
 //!
-//! The interior metric needs real buffer dimensions: an early version derived
-//! a square side with `isqrt(len / 4)`, which for 160x120 is 138 — a grid that
-//! exists in neither buffer. It reported zero interior disagreements for every
-//! case, including a rect deliberately shifted by 6 px. Only the mutation
-//! proved the metric was hollow.
+//! Eleven of the fourteen cases assert parity at the antialiasing floor. They
+//! got there in two steps: the compositing space was unified first (both
+//! backends now blend in encoded sRGB, matching `Color`, `Color::lerp`, CSS and
+//! tiny-skia), and the shader's gradient stop map was corrected second. Before
+//! those, six cases carried a divergence and the corpus could not tell a
+//! regression from a known difference.
 
 use gost_core::geometry::{Corners, Point, Rect, Size};
 use gost_core::style::{TextStyle, Weight};
-use gost_core::{Border, Color, Gradient, GradientStop, Paint, Shadow};
-use gost_core::{IconData, IconShape, PathData};
+use gost_core::{
+    Border, Color, Gradient, GradientStop, IconData, IconShape, Paint, PathData, Shadow,
+};
 use gost_render::{Primitive, Scene};
 
 /// Size every corpus scene renders at: 160x120 keeps the pixel loops cheap
@@ -43,13 +46,35 @@ pub struct Case {
     pub name: &'static str,
     /// What the case proves, in one line — printed with any failure.
     pub what: &'static str,
-    /// A documented divergence: what differs and why the edge bound is wider.
-    /// `None` means full parity is asserted.
+    /// A documented divergence: what differs and why a budget is allowed at
+    /// all. `None` means parity is asserted.
     pub known: Option<&'static str>,
     /// Interior pixels a documented divergence may explain. Zero unless the
     /// divergence is a different algorithm rather than a different result.
     pub interior_limit: usize,
     pub scene: Scene,
+}
+
+impl Case {
+    /// Edge tolerances: coverage pixels and channel levels.
+    ///
+    /// Every number is the measurement on llvmpipe rounded up to roughly
+    /// double, so a rasterizer revision fits but a regression does not.
+    #[must_use]
+    pub fn limits(&self) -> (usize, u8) {
+        match self.name {
+            // Hand-placed edges: strokes with joins and mitres against an SDF
+            // band subtraction.
+            "stroke" => (816, 255),
+            // Two different blur kernels; the only case that spends interior
+            // budget.
+            "shadow" => (2_600, 192),
+            // Fractional pen positions on the GPU against rounded ones on CPU.
+            "text-latin" => (256, 224),
+            // Everything else asserts parity at the antialiasing floor.
+            _ => (128, 128),
+        }
+    }
 }
 
 fn fill(rect: Rect, radius: Corners, paint: Paint) -> Primitive {
@@ -122,9 +147,10 @@ pub fn corpus() -> Vec<Case> {
             name: "stroke",
             what: "border width and colour on a rounded box",
             known: Some(
-                "border AA: the CPU path composites in gamma space (gamma_probe: black at 50% \
-                 over white gives 127 where linear-light gives 187), and tiny-skia strokes with \
-                 joins that an SDF band does not reproduce",
+                "shape of the border, not its colour: tiny-skia strokes a path with joins and \
+                 mitres while the shader subtracts an inner SDF band, so edges land on different \
+                 pixels (measured max channel 255 on a 2 px border). The compositing space is no \
+                 longer part of this - it was unified and this case stayed red",
             ),
             interior_limit: 0,
             scene: scene_of(vec![Primitive::Stroke {
@@ -136,7 +162,7 @@ pub fn corpus() -> Vec<Case> {
         },
         Case {
             name: "linear-gradient",
-            what: "ADR-013 deferred this; three stops must interpolate, not jump",
+            what: "three stops must interpolate along start->end, not jump",
             known: None,
             interior_limit: 0,
             scene: scene_of(vec![fill(
@@ -147,11 +173,8 @@ pub fn corpus() -> Vec<Case> {
         },
         Case {
             name: "radial-gradient",
-            what: "radial falloff centred in the rect",
-            known: Some(
-                "stop interpolation and gamma compositing: only first/middle/last stops reach \
-                 the shader and their offsets are ignored",
-            ),
+            what: "two-stop radial falloff: the case a 3-stop shader map gets wrong",
+            known: None,
             interior_limit: 0,
             scene: scene_of(vec![fill(
                 base,
@@ -169,10 +192,7 @@ pub fn corpus() -> Vec<Case> {
         Case {
             name: "sweep-gradient",
             what: "angular interpolation is where a hand-written shader breaks first",
-            known: Some(
-                "angle convention and gamma compositing; sweep only became a sweep in this \
-                 change - it used to paint its last stop flat across the shape",
-            ),
+            known: None,
             interior_limit: 0,
             scene: scene_of(vec![fill(
                 base,
@@ -194,8 +214,9 @@ pub fn corpus() -> Vec<Case> {
             what: "blur/spread/offset - ADR-013 also deferred this",
             known: Some(
                 "a different algorithm, not a different result: tiny-skia's three-pass box blur \
-                 versus the shader's analytic falloff ring disagree about where the shadow stops \
-                 existing, measured 996 interior pixels on llvmpipe",
+                 versus the shader's analytic falloff ring disagree about where a shadow stops \
+                 existing. This is the only case that spends interior budget (996 of 1200 px on \
+                 llvmpipe); making them match means writing one blur kernel twice",
             ),
             interior_limit: 1_200,
             scene: scene_of(vec![
@@ -221,7 +242,12 @@ pub fn corpus() -> Vec<Case> {
         Case {
             name: "text-latin",
             what: "glyph placement must come from the same shaper on both paths",
-            known: Some("glyph coverage AA composited in gamma space on CPU vs linear on GPU"),
+            known: Some(
+                "subpixel placement, not colour: the CPU path rounds a glyph's pen position to \
+                 whole pixels before blending, the GPU path keeps it fractional and samples the \
+                 atlas there. Blocky glyphs agree (interior 0 and text-cyrillic is strict), \
+                 partial coverage on stems differs by up to 161 levels",
+            ),
             interior_limit: 0,
             scene: scene_of(vec![Primitive::Text {
                 rect: Rect::new(8.0, 40.0, 144.0, 30.0),
@@ -234,7 +260,7 @@ pub fn corpus() -> Vec<Case> {
         Case {
             name: "text-cyrillic",
             what: "two-byte letters including a kerned pair",
-            known: Some("glyph coverage AA composited in gamma space on CPU vs linear on GPU"),
+            known: None,
             interior_limit: 0,
             scene: scene_of(vec![Primitive::Text {
                 rect: Rect::new(8.0, 40.0, 148.0, 30.0),
@@ -296,10 +322,7 @@ pub fn corpus() -> Vec<Case> {
         Case {
             name: "translucent-overlap",
             what: "alpha compositing where two translucent fills meet",
-            known: Some(
-                "the discriminating case: gamma vs linear-light compositing, see \
-                 examples/gamma_probe.rs",
-            ),
+            known: None,
             interior_limit: 0,
             scene: scene_of(vec![
                 fill(
@@ -375,9 +398,9 @@ pub fn diff(cpu: &[u8], gpu: &[u8], size: Size) -> Diff {
         buffer[(y * width + x) * 4 + 3] > PAINTED_ALPHA
     };
     // A pixel is deep inside (or deep outside) when the whole 5x5 block around
-    // it agrees. The radius is not decoration: AA ramps here are 1-2 px wide,
-    // so a 3x3 test still flags boundary pixels whose only disagreement is
-    // ramp width.
+    // it agrees. The radius is not decoration: antialiasing ramps here are 1-2
+    // px wide, so a 3x3 test still flags boundary pixels whose only
+    // disagreement is ramp width.
     let deep = |buffer: &[u8], x: usize, y: usize, want: bool| -> bool {
         if x < 2 || y < 2 || x + 2 >= width || y + 2 >= height {
             return false;

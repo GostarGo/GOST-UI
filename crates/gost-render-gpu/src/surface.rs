@@ -81,12 +81,31 @@ impl GpuSurface {
         }))
         .map_err(|error| GpuError::Init(error.to_string()))?;
         let caps = surface.get_capabilities(&adapter);
+        // Prefer a NON-sRGB format: the shader emits encoded sRGB, so the
+        // stored bytes are already what a display wants, and blending happens
+        // on them. An sRGB target would silently move blending into linear
+        // space and put the window at odds with the CPU path (ADR-028).
         let format = caps
             .formats
             .iter()
             .copied()
-            .find(TextureFormat::is_srgb)
-            .or_else(|| caps.formats.first().copied())
+            .find(|format| !format.is_srgb())
+            .or_else(|| {
+                // Nothing to fall back to: this surface offers sRGB formats
+                // only. The shader emits encoded values, so an sRGB target
+                // will decode them, blend in linear light and encode again -
+                // colours end up lighter than the CPU path renders. Say so
+                // once rather than shipping a silent difference.
+                if caps.formats.first().is_some_and(TextureFormat::is_srgb) {
+                    eprintln!(
+                        "gost-render-gpu: surface offers only sRGB formats ({:?}); \
+                         blending will happen in linear light and will not match \
+                         the CPU renderer (ADR-028)",
+                        caps.formats.first()
+                    );
+                }
+                caps.formats.first().copied()
+            })
             .ok_or_else(|| GpuError::Init("surface has no formats".into()))?;
         let width = size.width.max(1.0) as u32;
         let height = size.height.max(1.0) as u32;
@@ -174,6 +193,18 @@ impl GpuSurface {
     }
 
     /// Name of the active wgpu backend (lower-case, e.g. `vulkan`, `metal`).
+    /// The format the swapchain was configured with.
+    ///
+    /// Exposed because the shader emits *encoded* sRGB and the blending
+    /// therefore depends on the target being non-sRGB: an sRGB swapchain would
+    /// decode on read and blend in linear light, silently undoing the decision
+    /// in ADR-028. A capability list can offer only sRGB formats on some
+    /// compositors, so the fallback path is real and has to be observable.
+    #[must_use]
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.config.format
+    }
+
     pub fn backend_name(&self) -> String {
         format!("{:?}", self.context.backend).to_lowercase()
     }
