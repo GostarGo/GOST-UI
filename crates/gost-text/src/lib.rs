@@ -13,6 +13,18 @@ use gost_core::geometry::Size;
 use gost_core::style::{TextStyle, Weight};
 use gost_core::text::{MeasuredText, TextMeasurer};
 
+pub mod shape;
+
+pub use shape::{ShapedGlyph, Shaper, Shapers};
+
+pub(crate) const INTER_BYTES: [&[u8]; 5] = [
+    include_bytes!("../../../assets/fonts/Inter-400.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-500.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-600.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-700.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-800.ttf"),
+];
+
 const INTER_400: &[u8] = include_bytes!("../../../assets/fonts/Inter-400.ttf");
 const INTER_500: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
 const INTER_600: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
@@ -52,6 +64,11 @@ pub struct RasterizedGlyph {
 
 pub struct FontRegistry {
     fonts: [FontArc; 5],
+    /// Extra faces registered at runtime (script fallback). Bytes are
+    /// `&'static` so the shaper can hold parsed table indices without a
+    /// self-referential lifetime dance.
+    extra: Vec<&'static [u8]>,
+    shapers: std::cell::RefCell<Option<crate::shape::Shapers>>,
     layout_cache: RefCell<HashMap<LayoutKey, TextLayout>>,
 }
 
@@ -98,7 +115,46 @@ impl FontRegistry {
                 load(INTER_800),
             ],
             layout_cache: RefCell::new(HashMap::new()),
+            extra: Vec::new(),
+            shapers: std::cell::RefCell::new(None),
         }
+    }
+
+    /// Every font byte slice this registry can shape, in face order: the five
+    /// embedded Inter weights, then anything the app registered.
+    #[must_use]
+    pub fn font_bytes(&self) -> Vec<&'static [u8]> {
+        let mut out = crate::INTER_BYTES.to_vec();
+        out.extend(self.extra.iter().copied());
+        out
+    }
+
+    /// Registers another font for script fallback.
+    ///
+    /// The bytes must live for the process because `rustybuzz` keeps parsed
+    /// table indices borrowed from them; that also means an app cannot free a
+    /// font it registered, which is the correct trade for `forbid(unsafe_code)`.
+    pub fn register_font(&mut self, bytes: &'static [u8]) -> bool {
+        if ttf_parser::Face::parse(bytes, 0).is_err() {
+            return false;
+        }
+        self.extra.push(bytes);
+        // Built lazily, so the cache must be dropped for the new face to be
+        // seen at all.
+        *self.shapers.borrow_mut() = None;
+        true
+    }
+
+    /// Shapers for every registered face, built on first use and reused.
+    /// Parsing GSUB/GPOS indices per call would dominate shaping time.
+    pub fn shapers(&self) -> std::cell::Ref<'_, Shapers> {
+        if self.shapers.borrow().is_none() {
+            let built = Shapers::new(self);
+            *self.shapers.borrow_mut() = Some(built);
+        }
+        std::cell::Ref::map(self.shapers.borrow(), |slot| {
+            slot.as_ref().expect("shapers were just built")
+        })
     }
 
     pub fn font(&self, weight: Weight) -> &FontArc {
