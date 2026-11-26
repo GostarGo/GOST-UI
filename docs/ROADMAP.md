@@ -3,74 +3,104 @@
 Оценки — для одного разработчика/агента, без учёта отпусков. Пересекаются:
 GPU-примитивы начинаются уже в P0; P2 — доведение до production.
 
+Состояние отмечено по факту кода и замеров, а не по плану. Где приёмка **не
+выполнена**, это написано рядом, а не спрятано за незакрытой галочкой: список
+сделанного без списка несделанного читается как «всё готово».
+
 ## P0 — каркас + GPU baseline (3 недели)
 
-- [ ] workspace, крейты, CI;
-- [ ] `gost-core`: Node, typed Style, Taffy layout, события;
-- [ ] `gost-render-gpu`: wgpu surface, pipeline rounded-rect + glyph;
-- [ ] `gost-render-cpu`: tiny-skia, RoundedRect/Text (snapshot + fallback);
-- [ ] `gost-widgets`: Row, Column, Stack, Text, Button, Card;
-- [ ] `gost-runtime`: build → layout → paint, damage;
-- [ ] `gost-platform`: winit окно + wgpu surface;
-- [ ] snapshot PNG + layout JSON;
-- [ ] demo `hello` на GPU, fallback CPU.
+- [x] workspace, крейты, CI;
+- [x] `gost-core`: Node, typed Style, Taffy layout, события;
+- [x] `gost-render-gpu`: wgpu surface, pipeline rounded-rect + glyph;
+- [x] `gost-render-cpu`: tiny-skia, RoundedRect/Text (snapshot + fallback);
+- [x] `gost-widgets`: Row, Column, Stack, Text, Button, Card;
+- [x] `gost-runtime`: build → layout → paint, damage;
+- [x] `gost-platform`: winit окно + wgpu surface;
+- [x] snapshot PNG + layout JSON;
+- [x] demo `hello` на GPU, fallback CPU.
 
-**Приёмка:** экран «карточка с кнопкой» без CSS на GPU; тот же кадр на CPU;
-snapshot 480×720; тест раскладки; idle 0 кадров.
+**Приёмка:** всё выполнено локально (snapshot 480×720, тест раскладки, idle 0
+кадров через `ControlFlow::Wait`, `hello` на GPU и CPU). **Оговорка:** CI на
+хостед-раннерах ни разу не проходил зелёным — настроен, но проверен только
+локально и на одном историческом падении (`cargo-deny`).
 
 ## P1 — layout, контролы, GPU-примитивы (3–4 недели)
 
-- [ ] flex/grid пропсы: gap, padding, align, justify, grow, wrap, columns;
-- [ ] ScrollView + инерция;
-- [ ] TextField, Toggle, Checkbox, RadioGroup, Segmented, Slider;
-- [ ] List/ListRow, AppBar, BottomNav, Tabs, Dialog, Toast, Progress, Spinner;
-- [ ] тема light/dark, токены;
-- [ ] клавиатурный фокус и Tab-порядок;
-- [ ] GPU: linear/radial gradients, image/object-fit, box-shadow,
-      translate/scale.
+- [x] flex-пропсы: gap, padding, align, justify, grow, wrap, `Grid` (columns);
+- [ ] ScrollView + инерция — **инерции нет**; ScrollView работает, A2d вывел
+      прокрутку из layout;
+- [ ] TextField, Toggle, Checkbox, Radio, Segmented, Slider — **Segmented нет**,
+      остальные есть;
+- [ ] List/ListRow, AppBar, BottomNav, Tabs, Dialog, Toast, Progress, Spinner —
+      **Tabs нет**, остальные есть;
+- [x] тема light/dark, токены;
+- [x] клавиатурный фокус и Tab-порядок (A4: один таб-стоп на контрол, ADR-021);
+- [ ] GPU: linear/radial gradients ✓, box-shadow ✓, image/object-fit ✗,
+      translate/scale ✗.
 
-**Приёмка:** интерактивный демо-экран на GPU (60 FPS); фокус с клавиатуры;
-snapshot-тесты.
+**Приёмка:** snapshot-тесты есть; «интерактивный демо на GPU (60 FPS)» **не
+измерялся** — в этом окружении доступен только llvmpipe, и FPS на нём ничего не
+говорит о железе.
 
 ## P2 — GPU production (4–6 недель)
 
-- [ ] батчи, glyph atlas, scissor, persistent target + damage;
-- [ ] выбор backend по платформе (feature-флаги);
-- [ ] CPU whole-frame fallback для неподдержанного;
-- [ ] headless GPU тест + визуальный паритет;
-- [ ] замеры RSS/бинарника.
+- [x] батчи (инстансы в одном буфере), glyph atlas, scissor, damage;
+- [x] выбор backend по платформе (feature-флаги, ADR-015);
+- [ ] CPU whole-frame fallback для неподдержанного — **`Scene::cpu_only()` не
+      реализован**. Платформа умеет упасть на CPU-презентер целиком, но
+      гранулярности «этот кадр на CPU, потому что примитив не поддержан» нет;
+- [x] headless GPU тест + визуальный паритет (A6, ADR-028: 12 из 14 кейсов
+      строгие, остаток — намеренно разные алгоритмы);
+- [x] замеры RSS/бинарника (`scripts/ci/size-report.sh`, `example perf`).
 
-**Приёмка:** GPU-кадр 480×720 ≤ 2 мс; паритет с CPU на golden-сценах;
-бинарник ≤ 7 МБ; RSS 1× ≤ 35 МБ.
+**Приёмка:** паритет на golden-сценах ✓. Остальное — **не выполнено, и это
+измерено**: бинарник GPU base 8.99 MiB при цели ≤ 7 МБ; «GPU-кадр 480×720
+≤ 2 мс» и «RSS 1× ≤ 35 МБ» не проверены по указанному сценарию (замеренный
+RSS 46 МБ относится к сценарию на 10 000 строк, а не к 480×720 idle).
 
 ## P3 — состояние и формы (3 недели)
 
-- [ ] `State<T>`, `bind`, подписки;
-- [ ] rebuild только грязных поддеревьев;
+- [x] `State<T>` и подписки — реализованы **регионами**, а не `bind`: value-only
+      путь не приносил ничего при измеренной цене механизма 0.00 мс (ADR «Чего
+      сознательно нет» в ARCHITECTURE §3);
+- [x] rebuild только грязных поддеревьев (ключи, поколения слотов, флаги
+      стадий — ADR-016/017);
 - [ ] валидация форм, ошибки полей;
 - [ ] DataGrid v1: виртуализация строк, выбор, сортировка;
-- [ ] IME/ввод на десктопе.
+- [x] IME/ввод на десктопе (A4, срез 3: preedit, commit, включение IME по
+      фокусу).
 
-**Приёмка:** форма «шапка + табличная часть» на 10 000 строк, кадр ≤ 8 мс.
+**Приёмка:** форма «шапка + табличная часть» на 10 000 строк **не уложилась**:
+измеренный кадр 19.99 мс при цели ≤ 8 мс. Остаток — обход 10 000 живых детей
+(`perf` grid), и убирается он виртуализацией, то есть пунктом выше.
 
 ## P4 — текст и доступность (4 недели)
 
-- [ ] swash/harfrust: лигатуры, кернинг, bidi;
-- [ ] CJK, арабский (без цветных emoji);
-- [ ] AccessKit native, ARIA web;
-- [ ] screen reader проверка ролей/фокуса.
+- [ ] шейпинг: лигатуры ✓, кернинг ✓, **bidi ✗** — `rustybuzz` даёт GSUB/GPOS и
+      переупорядочивает RTL-ран, но UBA-проход не сделан: нет решения по
+      лицензии (`unicode-bidi`, MPL-2.0);
+- [ ] CJK, арабский — **механизм fallback готов и проверен** на живом шрифте
+      (`--ignored` тест с DroidKufi), но в поставке один Inter: латиница,
+      кириллица, греческий. Остальное — `.notdef`;
+- [x] AccessKit native (feature `accessibility`);
+- [ ] ARIA web — **не начато** (в `gost-html` атрибутов ARIA нет);
+- [ ] screen reader проверка ролей/фокуса — **не начато**.
 
-**Приёмка:** смешанный текст RU/EN/AR; VoiceOver/NVDA/Orca читают роли.
+**Приёмка:** смешанный текст RU/EN/AR ✗ (нет bidi и нет арабского шрифта);
+VoiceOver/NVDA/Orca ✗ (в CI только логический снимок AccessKit-дерева).
 
 ## P5 — мобильные и POS (6–10 недель)
 
-- [ ] Android: winit + wgpu (Vulkan/GLES), IME, back;
-- [ ] iOS: Metal surface, safe-area;
+- [ ] Android: сборка в CI есть (`android-build`: winit + wgpu Vulkan/GLES,
+      NDK), но IME/back на устройстве **не проверялись**;
+- [ ] iOS: сборка в CI есть, Metal surface собирается, safe-area **не
+      проверялся**;
 - [ ] POS: Linux fbdev/DRM + CPU/GLES, evdev, сканер ШК;
 - [ ] киоск-режим;
 - [ ] замеры RSS на ARM.
 
-**Приёмка:** сборка под 4 цели; демо-экран на телефоне; POS на ARM ≤ 30 МБ.
+**Приёмка:** «сборка под 4 цели» — есть Linux, macOS, Windows, Android, iOS
+(компиляция); «демо на телефоне» и «POS ≤ 30 МБ» не проверялись.
 
 ## После 2.0
 
@@ -81,13 +111,32 @@ snapshot-тесты.
 - редактор/инспектор;
 - анимации high-level (implicit animations).
 
+## Сделано вне фаз
+
+Серия A0–A6 — сквозная работа по измеримости, а не фаза продукта. Она не была в
+этой карте, но меняет состояние многих пунктов выше:
+
+- A0: счётчики кадра и словарь бюджетов — без них дальнейшее нечем проверять;
+- A1: reconciliation ключами и поколениями слотов;
+- A2: флаги стадий, персистентный TaffyTree, локальный damage, прокрутка вне
+  layout (ADR-016…019);
+- A3: `State<T>` и регионы;
+- A4: клавиатурная достижимость, маршрут событий (цепочка, capture, hover,
+  `EventFlow`), редактирование текста, focus scopes, IME (ADR-021…024);
+- A5: шейпинг `rustybuzz` с кластерами, исправленная метрика текста
+  (0.826× → 1.0), кластерная каретка, боксы листьев не меньше чернил
+  (ADR-026, 027);
+- A6: измеренный паритет CPU/GPU и шесть исправленных дефектов рендера
+  (ADR-028).
+
 ## Майлстоуны
 
-| Версия | Содержимое |
-|---|---|
-| 2.0.0-alpha.1 | P0: hello на GPU + CPU fallback, snapshot |
-| 2.0.0-alpha.2 | P1: контролы, тема |
-| 2.0.0-beta.1 | P2: GPU, damage |
-| 2.0.0-beta.2 | P3: state, формы |
-| 2.0.0-rc.1 | P4: текст, a11y |
-| 2.0.0 | P5: mobile/POS, стабильный API |
+| Версия | Содержимое | Состояние |
+|---|---|---|
+| 2.0.0-alpha.1 | P0: hello на GPU + CPU fallback, snapshot | выпущено |
+| 2.0.0-alpha.2 | P1: контролы, тема | выпущено (без Segmented, Tabs, инерции, image, transform) |
+| 2.0.0-alpha.3 | A0–A6: измеримость, reconciliation, damage, состояние, ввод, шейпинг, паритет CPU/GPU | этот выпуск |
+| 2.0.0-beta.1 | P2: GPU, damage | приёмка частично не выполнена (см. выше) |
+| 2.0.0-beta.2 | P3: state, формы | state сделан в alpha.3; формы и DataGrid — нет |
+| 2.0.0-rc.1 | P4: текст, a11y | шейпинг без bidi; a11y без web и без проверки AT |
+| 2.0.0 | P5: mobile/POS, стабильный API | сборки есть, устройств не видели |
