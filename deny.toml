@@ -1,7 +1,12 @@
 [advisories]
 yanked = "deny"
+# The shaper moved to harfrust (ADR-029), which removed rustybuzz's advisory.
+# This one survives because it comes from the *rasterizer*: `ab_glyph` depends
+# on `owned_ttf_parser`, and replacing ab_glyph means replacing the glyph
+# atlas and both renderers (ADR-026 weighed `swash` for exactly that reason and
+# deferred it). Tracked, not forgotten — and it is the only ignore here.
 ignore = [
-  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is pulled by ab_glyph; switching to skrifa is tracked separately" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is pulled by ab_glyph (rasterization); replacing it means swapping the atlas and both renderers, tracked in ADR-026/029" },
 ]
 
 [licenses]

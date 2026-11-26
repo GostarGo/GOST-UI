@@ -62,12 +62,36 @@ def next_version(current: str, kind: str) -> str:
     fail(f"unknown bump kind: {kind}")
 
 
+def readme_version_line(text: str) -> str | None:
+    match = re.search(r"Текущая версия: \*\*([^*]+)\*\*", text)
+    return match.group(1) if match else None
+
+
+def update_readme(version: str) -> None:
+    """Keeps the version README advertises in step with VERSION.
+
+    It drifted once already: `bump` touched VERSION, Cargo, the changelog and
+    both mobile projects, but not the one file a reader sees first, so the
+    repository announced alpha.2 while shipping alpha.3. The `check` below now
+    fails on that drift instead of leaving it to whoever reads the front page.
+    """
+    path = ROOT / "README.md"
+    if not path.exists():
+        return
+    text = path.read_text()
+    if readme_version_line(text) is None:
+        fail("README.md has no 'Текущая версия: **x**' line to update")
+    text = re.sub(r"(Текущая версия: \*\*)[^*]+(\*\*)", rf"\g<1>{version}\g<2>", text, count=1)
+    path.write_text(text)
+
+
 def write_version(version: str) -> None:
     (ROOT / "VERSION").write_text(version + "\n")
     update_cargo(version)
     update_changelog(version)
     update_android(version)
     update_ios(version)
+    update_readme(version)
 
 
 def update_cargo(version: str) -> None:
@@ -135,6 +159,11 @@ def check() -> None:
         values = dict(line.split("=", 1) for line in props.read_text().splitlines() if "=" in line)
         if values.get("versionName") != version or values.get("versionCode") != str(version_code(version)):
             fail("Android version.properties is out of sync")
+    readme = ROOT / "README.md"
+    if readme.exists():
+        advertised = readme_version_line(readme.read_text())
+        if advertised != version:
+            fail(f"README.md advertises {advertised!r}, VERSION is {version}")
     ios = ROOT / "ios/project.yml"
     if ios.exists():
         text = ios.read_text()

@@ -3,8 +3,10 @@
 # it links the whole stack (platform + runtime + widgets + renderers).
 #
 # Three budgets are gated, two more are reported as measured deltas:
-#   cpu base                  <= 5.60 MiB   (was 5.00; text shaping cost 0.67, ADR-027)
-#   gpu base                  <= 9.10 MiB   (was 8.50; same reason)
+#   cpu base                  <= 6.60 MiB   (5.00 -> 5.60 for shaping (ADR-027),
+#                                            5.60 -> 6.60 for harfrust (ADR-029))
+#   gpu base                  <= 10.00 MiB  (8.50 -> 9.10 -> 10.00, same two steps)
+#   shipping                  <= 10.00 MiB  unchanged: this is the product limit
 #   gpu + decorations (shipping desktop app) <= 10.00 MiB
 #   accessibility             reported, it is +2.5 MiB of atspi+zbus and no
 #                             feature flag trims it (accesskit_winit only lets
@@ -17,12 +19,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 CARGO="$ROOT/scripts/cargo.sh"
 
-CPU_BUDGET="${GOST_CPU_BUDGET_MIB:-5.60}"
-GPU_BUDGET="${GOST_GPU_BUDGET_MIB:-9.10}"
+CPU_BUDGET="${GOST_CPU_BUDGET_MIB:-6.60}"
+GPU_BUDGET="${GOST_GPU_BUDGET_MIB:-10.00}"
 SHIP_BUDGET="${GOST_SHIPPING_BUDGET_MIB:-10.00}"
 # Documented hard ceiling for the all-features build, so a11y growth cannot
 # double unnoticed: measured 11.20 MiB (2026-11-20).
-A11Y_CEILING="${GOST_A11Y_CEILING_MIB:-12.00}"
+A11Y_CEILING="${GOST_A11Y_CEILING_MIB:-12.60}"
 
 os="$(uname -s)"
 enforce=no

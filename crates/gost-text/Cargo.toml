@@ -8,5 +8,4 @@ license.workspace = true
 [dependencies]
 gost-core.workspace = true
 ab_glyph = "0.2.32"
-rustybuzz = "0.20.1"
-ttf-parser = "0.25.1"
+harfrust = "0.16.1"

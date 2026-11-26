@@ -15,7 +15,8 @@
 //! what the old per-character path measured, or every existing layout
 //! screenshot changes width under the cover of "we added shaping".
 
-use rustybuzz::Face as ShapedFace;
+use ab_glyph::{Font as _, FontArc};
+use harfrust::{Buffer, Font, ShapeOptions, ShaperFont};
 
 use gost_core::style::{TextStyle, Weight};
 
@@ -69,19 +70,24 @@ impl ShapedGlyph {
 /// ties to the `&'static` font bytes the registry embeds, which is what makes
 /// caching it possible without an unsafe self-referential struct.
 pub struct Shaper {
-    face: ShapedFace<'static>,
-    bytes: &'static [u8],
+    /// HarfBuzz-algorithm shaper state. Owns its tables, so no lifetime ties it
+    /// to the registry's byte slice.
+    font: Font,
+    /// The same face as the rasterizer sees it. Coverage questions must be
+    /// answered by the font that will actually draw: asking a different parser
+    /// can disagree by one glyph, and then the fallback chain picks a face that
+    /// produces `.notdef` anyway.
+    raster: FontArc,
     units_per_em: u16,
 }
 
 impl Shaper {
-    fn new(bytes: &'static [u8]) -> Option<Self> {
-        let parsed = ttf_parser::Face::parse(bytes, 0).ok()?;
-        let units_per_em = parsed.units_per_em();
-        let face = ShapedFace::from_slice(bytes, 0)?;
+    fn new(bytes: &'static [u8], raster: FontArc) -> Option<Self> {
+        let font = Font::new(bytes, 0)?;
+        let units_per_em = font.units_per_em();
         Some(Self {
-            face,
-            bytes,
+            font,
+            raster,
             units_per_em,
         })
     }
@@ -94,74 +100,25 @@ impl Shaper {
     /// Whether this face has a glyph for `ch` at all.
     #[must_use]
     pub fn covers(&self, ch: char) -> bool {
-        ttf_parser::Face::parse(self.bytes, 0)
-            .map(|face| face.glyph_index(ch).is_some())
-            .unwrap_or(false)
-    }
-
-    /// The font bytes this shaper was built from, for callers that need to
-    /// rasterize the same face through `ab_glyph`.
-    #[must_use]
-    pub fn bytes(&self) -> &'static [u8] {
-        self.bytes
+        self.raster.glyph_id(ch).0 != 0
     }
 
     /// Shapes one run. `face_index` is reported back on every glyph so the
     /// renderer knows which registered font to rasterize from.
     pub fn shape(&self, text: &str, face_index: usize) -> Vec<ShapedGlyph> {
-        let units_per_em = self.units_per_em();
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        let mut buffer = Buffer::new();
         buffer.push_str(text);
-        // Script, language and direction come from the text itself. An app
-        // that knows better can override them through `shape_with`, which is
-        // what a bidi pass will use once RTL runs are implemented (ADR-026).
+        // Script, language and direction come from the text itself, which is
+        // what an RTL run needs until a bidi pass supplies explicit runs.
         buffer.guess_segment_properties();
-        self.shape_into(text, face_index, units_per_em, buffer)
-    }
-
-    /// Shapes with features and an explicit direction, for callers that have
-    /// already resolved them (bidi runs, OpenType feature toggles).
-    pub fn shape_with(
-        &self,
-        text: &str,
-        face_index: usize,
-        direction: rustybuzz::Direction,
-        features: &[rustybuzz::Feature],
-    ) -> Vec<ShapedGlyph> {
-        let units_per_em = self.units_per_em();
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
-        buffer.push_str(text);
-        buffer.set_direction(direction);
-        buffer.guess_segment_properties();
-        // `guess_segment_properties` will not overwrite an explicitly set
-        // direction, which is exactly the precedence a bidi run needs.
-        let _ = direction;
-        self.shape_with_features(text, face_index, units_per_em, buffer, features)
-    }
-
-    fn shape_into(
-        &self,
-        text: &str,
-        face_index: usize,
-        units_per_em: u16,
-        buffer: rustybuzz::UnicodeBuffer,
-    ) -> Vec<ShapedGlyph> {
-        self.shape_with_features(text, face_index, units_per_em, buffer, &[])
-    }
-
-    fn shape_with_features(
-        &self,
-        _text: &str,
-        face_index: usize,
-        units_per_em: u16,
-        buffer: rustybuzz::UnicodeBuffer,
-        features: &[rustybuzz::Feature],
-    ) -> Vec<ShapedGlyph> {
-        let output = rustybuzz::shape(&self.face, features, buffer);
-        output
+        let shaper = ShaperFont::new(&self.font);
+        if harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()).is_err() {
+            return Vec::new();
+        }
+        buffer
             .glyph_infos()
             .iter()
-            .zip(output.glyph_positions())
+            .zip(buffer.glyph_positions())
             .map(|(info, position)| ShapedGlyph {
                 face: face_index,
                 id: info.glyph_id as u16,
@@ -169,7 +126,7 @@ impl Shaper {
                 advance: position.x_advance,
                 x_offset: position.x_offset,
                 y_offset: position.y_offset,
-                units_per_em,
+                units_per_em: self.units_per_em,
             })
             .collect()
     }
@@ -188,7 +145,19 @@ impl Shapers {
     #[must_use]
     pub fn new(registry: &FontRegistry) -> Self {
         Self {
-            inner: registry.font_bytes().into_iter().map(Shaper::new).collect(),
+            inner: registry
+                .font_bytes()
+                .into_iter()
+                .enumerate()
+                .map(|(index, bytes)| {
+                    // A face that cannot be parsed by the shaper still has a
+                    // rasterizer; skipping it here keeps the indices aligned
+                    // with `FontRegistry::face_arc`.
+                    registry
+                        .face_arc(index)
+                        .and_then(|arc| Shaper::new(bytes, arc.clone()))
+                })
+                .collect(),
         }
     }
 

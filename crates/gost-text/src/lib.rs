@@ -1,7 +1,8 @@
 //! Font loading, text wrapping and glyph rasterization.
 //!
-//! Uses `ab_glyph` (ttf-parser) rather than fontdue: five Inter weights cost
-//! ~1.3 MB RSS instead of ~48 MB, which matters for the 25 MB CPU budget.
+//! Rasterization uses `ab_glyph`, shaping `harfrust` (Harfbuzz algorithm).
+//! `ab_glyph` rather than fontdue because five Inter weights cost ~1.3 MB RSS
+//! instead of ~48 MB, which matters for the CPU budget.
 
 #![forbid(unsafe_code)]
 
@@ -160,7 +161,10 @@ impl FontRegistry {
     /// table indices borrowed from them; that also means an app cannot free a
     /// font it registered, which is the correct trade for `forbid(unsafe_code)`.
     pub fn register_font(&mut self, bytes: &'static [u8]) -> bool {
-        if ttf_parser::Face::parse(bytes, 0).is_err() {
+        // Validate with the same shaper that will consume it, not a second
+        // parser: a font that one accepts and the other rejects would register
+        // and then silently shape nothing.
+        if harfrust::Font::new(bytes, 0).is_none() {
             return false;
         }
         let Ok(arc) = FontArc::try_from_slice(bytes) else {
