@@ -268,6 +268,10 @@ jobs:
           echo "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
       - name: Check workspace (gpu + gles + game-activity + a11y)
         run: |
+          # GitHub runs `bash -e`, so the failing pipeline would abort the
+          # script before the diagnostics below - which is exactly how the
+          # first two runs produced "exit code 101" and nothing else.
+          set +e
           set -o pipefail
           cargo check --workspace --target ${{ matrix.target }} \
             --features gost-platform/gpu,gost-platform/gles,gost-platform/game-activity,gost-platform/accessibility \

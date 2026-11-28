@@ -16,10 +16,14 @@ CARGO="$ROOT/scripts/cargo.sh"
 
 MODE="${1:-cpu}"
 FEATURES="${GOST_SMOKE_BACKENDS:-gpu,gles,accessibility}"
-PROFILE=()
+# A plain string rather than an array: on macOS the runner ships bash 3.2,
+# where expanding an EMPTY array under `set -u` is an "unbound variable"
+# error. That is what made the macOS smoke fail before it built anything -
+# an empty log and no message, for three runs.
+PROFILE_FLAGS=""
 if [[ "$MODE" == "gpu" ]]; then
   # Release: debug wgpu pipelines are slow enough to trip frame timeouts.
-  PROFILE=(--release)
+  PROFILE_FLAGS="--release"
   export GOST_SMOKE_GPU=1
 fi
 
@@ -70,13 +74,14 @@ run_with_timeout() {
 mkdir -p target
 LOG="target/smoke-$MODE.log"
 set +e
-"$CARGO" build "${PROFILE[@]}" -p gost-platform --features "$FEATURES" --example smoke \
+# shellcheck disable=SC2086  # word splitting is intended: flags, not one arg
+"$CARGO" build $PROFILE_FLAGS -p gost-platform --features "$FEATURES" --example smoke \
   2>&1 | tee "$LOG"
 BUILD=${PIPESTATUS[0]}
 STATUS="$BUILD"
 if [[ "$BUILD" -eq 0 ]]; then
   BIN_DIR=debug
-  [[ ${#PROFILE[@]} -gt 0 ]] && BIN_DIR=release
+  [[ -n "$PROFILE_FLAGS" ]] && BIN_DIR=release
   run_with_timeout "${GOST_SMOKE_WALL_TIMEOUT:-180}" \
     "./target/$BIN_DIR/examples/smoke" 2>&1 | tee -a "$LOG"
   STATUS=${PIPESTATUS[0]}
