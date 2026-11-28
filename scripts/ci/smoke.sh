@@ -76,9 +76,16 @@ if [[ "$STATUS" -ne 0 ]]; then
   # repository admin rights to download. Annotations are readable by anyone,
   # so the actual line travels with the failure.
   if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    while IFS= read -r line; do
-      echo "::error title=smoke ($MODE)::${line//%/%%}"
-    done < <(grep -iE "smoke: (failed|error)|error:|panicked|No such file|not found" "$LOG" | tail -5)
+    # Patterns first (they carry the actual reason), then the raw tail: a
+    # failure that matches none of them must still explain itself, which is
+    # exactly what happened with the macOS panic - no annotation was emitted
+    # because the message shape was not anticipated.
+    {
+      grep -iE "smoke: (failed|error)|error:|panicked|No such file|not found" "$LOG" | tail -5
+      tail -8 "$LOG"
+    } | while IFS= read -r line; do
+      [[ -n "$line" ]] && echo "::error title=smoke ($MODE)::${line//%/%%}"
+    done
   fi
   echo "smoke: FAILED (mode=$MODE, exit $STATUS); last lines:"
   tail -15 "$LOG"

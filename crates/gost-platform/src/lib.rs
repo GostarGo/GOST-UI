@@ -788,6 +788,15 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
             .with_min_inner_size(LogicalSize::new(393.0, 600.0))
             .with_resizable(resizable)
             .with_transparent(false);
+        // Created hidden, shown below once the presenter and the AccessKit
+        // adapter exist. `accesskit_winit` refuses to attach to a window that
+        // is already visible ("must be created before the window is shown"),
+        // and winit's default is a *visible* window: on Wayland the adapter
+        // happened to win the race, on Windows and macOS the smoke job
+        // panicked at startup. Android keeps the platform default because its
+        // window lifecycle belongs to the activity.
+        #[cfg(not(target_os = "android"))]
+        let attributes = attributes.with_visible(false);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
