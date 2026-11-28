@@ -720,11 +720,6 @@ impl<A: PlatformApp> Handler<A> {
     /// frame — the duplication that made scroll frames cost a full relayout
     /// before A2d.
     fn paint(&mut self, target: Size) {
-        let Some(window) = self.window.as_ref() else {
-            return;
-        };
-        let scale = window.scale_factor() as f32;
-        let logical = Size::new(target.width / scale, target.height / scale);
         let Some(presenter) = self.presenter.as_mut() else {
             return;
         };
@@ -736,8 +731,21 @@ impl<A: PlatformApp> Handler<A> {
                 }
                 cpu.present(self.runtime.rgba(), target);
             }
+            // Only the GPU presenter needs the logical size, so the scale
+            // lookup lives in this arm. It used to sit above the `match`,
+            // which left an unused variable in a CPU-only build — invisible
+            // under `clippy --all-features`, fatal under the CI step that
+            // compiles doc tests with `-D warnings` and default features.
             #[cfg(feature = "gpu")]
-            Presenter::Gpu(gpu) => gpu.present(&self.runtime, logical, target),
+            Presenter::Gpu(gpu) => {
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map(|window| window.scale_factor() as f32)
+                    .unwrap_or(1.0);
+                let logical = Size::new(target.width / scale, target.height / scale);
+                gpu.present(&self.runtime, logical, target);
+            }
         }
         #[cfg(feature = "accessibility")]
         self.update_accessibility();

@@ -6,15 +6,29 @@
 #
 # A green local run is necessary, not sufficient: hosted runners have their
 # own GPU/display environment (docs/CI.md).
+#
+# This script exists because running the gates by hand is how they get run
+# wrong. A release went red on `cargo test --doc --workspace` because the
+# local habit was `cargo test --workspace --all-features`: with `gpu` enabled
+# every feature-gated variable is used, so an unused-variable error in the
+# CPU-only build could not appear. The doc step here compiles default
+# features, and the warning level is CI's.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 CARGO="$ROOT/scripts/cargo.sh"
 
+# CI sets these globally (`.github/workflows/ci.yml`); without them a local
+# run can pass on warnings that CI turns into errors.
+export RUSTFLAGS="${RUSTFLAGS:--D warnings}"
+export GOST_REQUIRE_GPU="${GOST_REQUIRE_GPU:-1}"
+
 WITH_DISPLAY=0
 [[ "${1:-}" == "--display" ]] && WITH_DISPLAY=1
 
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+
+echo "RUSTFLAGS=$RUSTFLAGS GOST_REQUIRE_GPU=$GOST_REQUIRE_GPU"
 
 step "version check"
 ./scripts/version.sh check
