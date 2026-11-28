@@ -119,13 +119,15 @@ jobs:
         run: xvfb-run -a --server-args="-screen 0 1280x900x24" ./scripts/ci/smoke.sh gpu llvmpipe
       - name: Pointer click reaches the runtime
         run: |
+          mkdir -p target
           Xvfb :1 -screen 0 1280x900x24 >/tmp/xvfb.log 2>&1 &
           for _ in $(seq 1 40); do
             xdpyinfo -display :1 >/dev/null 2>&1 && break
             sleep 0.25
           done
           xdpyinfo -display :1 >/dev/null || { cat /tmp/xvfb.log; exit 1; }
-          DISPLAY=:1 dbus-run-session -- ./scripts/ci/x11-click.sh
+          DISPLAY=:1 dbus-run-session -- bash -c './scripts/ci/x11-click.sh 2>&1 | tee target/x11-click.log; exit ${PIPESTATUS[0]}'
+
       - name: Dump X server log on failure
         if: failure()
         run: cat /tmp/xvfb.log || true
@@ -137,7 +139,7 @@ jobs:
           # not. This step exists because a previous macOS failure produced no
           # annotation at all: the script's own reporting never got the chance
           # to run.
-          for log in target/smoke-*.log; do
+          for log in target/*.log; do
             [[ -f "$log" ]] || continue
             echo "::error title=$log::$(wc -l < "$log") lines captured"
             tail -25 "$log" | while IFS= read -r line; do
@@ -280,9 +282,13 @@ jobs:
           if [[ $status -ne 0 ]]; then
             # Job logs need repository admin rights to download, annotations do
             # not. Surface the actual compiler error instead of a bare failure.
-            while IFS= read -r line; do
-              echo "::error title=${{ matrix.target }}::$line"
-            done < <(grep -E "^error" /tmp/android-check.log | head -5)
+            {
+              grep -E "^error|panicked|failed to|cannot find|unsupported" /tmp/android-check.log | head -8
+              echo "--- tail ---"
+              tail -8 /tmp/android-check.log
+            } | while IFS= read -r line; do
+              [[ -n "$line" ]] && echo "::error title=${{ matrix.target }}::${line//%/%%}"
+            done
           fi
           exit $status
 

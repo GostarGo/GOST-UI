@@ -37,7 +37,14 @@ if [[ -z "$WIN" ]]; then
   exit 1
 fi
 
-xdotool windowactivate --sync "$WIN"
+# Xvfb has no window manager, so `windowactivate` (which asks the WM through
+# _NET_ACTIVE_WINDOW) fails there even though the window is perfectly
+# clickable. Fall back to setting input focus directly, and treat activation
+# as best-effort: the assertion this script makes is about the click, not
+# about focus policy.
+xdotool windowactivate --sync "$WIN" 2>/dev/null \
+  || xdotool windowfocus --sync "$WIN" 2>/dev/null \
+  || echo "x11-click: no window manager; relying on pointer events only"
 eval "$(xdotool getwindowgeometry --shell "$WIN")"
 echo "x11-click: window $WIN ${WIDTH}x${HEIGHT}, clicking centre"
 xdotool mousemove --sync $((WIDTH / 2)) $((HEIGHT / 2)) click 1
