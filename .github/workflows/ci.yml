@@ -267,7 +267,22 @@ jobs:
           # android-activity compiles C++ glue and finds the toolchain through
           # ANDROID_NDK_HOME; without this the check fails on an otherwise fine
           # machine with "failed to find tool aarch64-linux-android-clang++".
-          echo "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "$BIN" >> "$GITHUB_PATH"
+          # 32-bit ARM is the one target whose NDK compilers are not named after
+          # the Rust triple: the NDK ships `armv7a-linux-androideabi<API>-clang`
+          # while cc-rs looks for `arm-linux-androideabi-clang++`, so the build
+          # script of android-activity dies with ToolNotFound. Naming the
+          # compiler explicitly is the honest fix (the alternative is inventing
+          # symlinks inside the NDK); CC/CXX/AR are cc-rs's documented hooks.
+          {
+            echo "CC_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang"
+            echo "CXX_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang++"
+            echo "AR_armv7_linux_androideabi=$BIN/llvm-ar"
+          } >> "$GITHUB_ENV"
+          ls "$BIN"/armv7a-linux-androideabi24-clang++ >/dev/null || {
+            echo "NDK has no armv7a API-24 clang++" >&2; exit 1;
+          }
       - name: Check workspace (gpu + gles + game-activity + a11y)
         run: |
           # GitHub runs `bash -e`, so the failing pipeline would abort the
