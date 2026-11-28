@@ -170,8 +170,23 @@ jobs:
             echo "Docs: docs/CI.md (what CI proves) and docs/CHANGELOG entries."
           } > notes.md
           mapfile -a files < <(find dist -name "*.tar.gz")
-          gh release create "$GITHUB_REF_NAME" \
-            --title "GOST UI $VERSION" \
-            --notes-file notes.md \
-            --verify-tag \
-            "${files[@]}" dist/SHA256SUMS
+          echo "publish: ${#files[@]} archives, sha256sums: $(wc -l < dist/SHA256SUMS)"
+          gh --version
+          # Every phase reports itself: this step failed twice with a bare exit
+          # code and no readable reason (job logs need admin rights; that is
+          # what made the same class of blindness cost four CI runs earlier).
+          set +e
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "publish: release exists, uploading assets"
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" dist/SHA256SUMS --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "GOST UI $VERSION" \
+              --notes-file notes.md --verify-tag \
+              "${files[@]}" dist/SHA256SUMS
+          fi
+          status=$?
+          if [[ $status -ne 0 ]]; then
+            echo "::error title=gh release::$(echo "exit $status from gh release")"
+          fi
+          exit $status
