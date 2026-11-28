@@ -63,12 +63,24 @@ run_with_timeout() {
   return "$rc"
 }
 
-LOG="$(mktemp)"
+# Build first, untimed, then run the binary under the wall clock. Building
+# inside the timeout conflates "the compiler is cold" with "the compositor
+# hung", and the first is not a failure. The log path is stable so an
+# `if: failure()` step can annotate it even when this script dies early.
+mkdir -p target
+LOG="target/smoke-$MODE.log"
 set +e
-run_with_timeout "${GOST_SMOKE_WALL_TIMEOUT:-180}" \
-  "$CARGO" run "${PROFILE[@]}" -p gost-platform --features "$FEATURES" --example smoke \
+"$CARGO" build "${PROFILE[@]}" -p gost-platform --features "$FEATURES" --example smoke \
   2>&1 | tee "$LOG"
-STATUS=${PIPESTATUS[0]}
+BUILD=${PIPESTATUS[0]}
+STATUS="$BUILD"
+if [[ "$BUILD" -eq 0 ]]; then
+  BIN_DIR=debug
+  [[ ${#PROFILE[@]} -gt 0 ]] && BIN_DIR=release
+  run_with_timeout "${GOST_SMOKE_WALL_TIMEOUT:-180}" \
+    "./target/$BIN_DIR/examples/smoke" 2>&1 | tee -a "$LOG"
+  STATUS=${PIPESTATUS[0]}
+fi
 set -e
 
 if [[ "$STATUS" -ne 0 ]]; then
@@ -89,7 +101,8 @@ if [[ "$STATUS" -ne 0 ]]; then
   fi
   echo "smoke: FAILED (mode=$MODE, exit $STATUS); last lines:"
   tail -15 "$LOG"
-  rm -f "$LOG"
   exit "$STATUS"
 fi
-rm -f "$LOG"
+# The log is kept on purpose: `target/` is not published, and an
+# `if: failure()` step in CI annotates it when this script dies before it can
+# report anything itself.

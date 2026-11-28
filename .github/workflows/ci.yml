@@ -129,6 +129,22 @@ jobs:
       - name: Dump X server log on failure
         if: failure()
         run: cat /tmp/xvfb.log || true
+      - name: Annotate the smoke log
+        if: failure()
+        shell: bash
+        run: |
+          # Job logs need repository admin rights to download; annotations do
+          # not. This step exists because a previous macOS failure produced no
+          # annotation at all: the script's own reporting never got the chance
+          # to run.
+          for log in target/smoke-*.log; do
+            [[ -f "$log" ]] || continue
+            echo "::error title=$log::$(wc -l < "$log") lines captured"
+            tail -25 "$log" | while IFS= read -r line; do
+              [[ -n "$line" ]] && echo "::error title=${log##*/}::${line//%/%%}"
+            done
+          done
+
 
   smoke-wayland:
     name: Smoke · Wayland (Weston headless)
@@ -168,6 +184,22 @@ jobs:
         run: ./scripts/ci/smoke.sh cpu
       - name: GPU presenter (Metal)
         run: ./scripts/ci/smoke.sh gpu
+      - name: Annotate the smoke log
+        if: failure()
+        shell: bash
+        run: |
+          # Job logs need repository admin rights to download; annotations do
+          # not. This step exists because a previous macOS failure produced no
+          # annotation at all: the script's own reporting never got the chance
+          # to run.
+          for log in target/smoke-*.log; do
+            [[ -f "$log" ]] || continue
+            echo "::error title=$log::$(wc -l < "$log") lines captured"
+            tail -25 "$log" | while IFS= read -r line; do
+              [[ -n "$line" ]] && echo "::error title=${log##*/}::${line//%/%%}"
+            done
+          done
+
 
   smoke-windows:
     name: Smoke · Windows window (DX12)
@@ -186,6 +218,22 @@ jobs:
         run: bash ./scripts/ci/smoke.sh cpu
       - name: GPU presenter (DX12/Vulkan)
         run: bash ./scripts/ci/smoke.sh gpu
+      - name: Annotate the smoke log
+        if: failure()
+        shell: bash
+        run: |
+          # Job logs need repository admin rights to download; annotations do
+          # not. This step exists because a previous macOS failure produced no
+          # annotation at all: the script's own reporting never got the chance
+          # to run.
+          for log in target/smoke-*.log; do
+            [[ -f "$log" ]] || continue
+            echo "::error title=$log::$(wc -l < "$log") lines captured"
+            tail -25 "$log" | while IFS= read -r line; do
+              [[ -n "$line" ]] && echo "::error title=${log##*/}::${line//%/%%}"
+            done
+          done
+
 
   # ---------------------------------------------------------------------------
   # Mobile: honest compile gates for the real targets. Running on an emulator
