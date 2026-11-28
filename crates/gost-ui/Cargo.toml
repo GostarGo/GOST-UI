@@ -12,3 +12,15 @@ gost-render.workspace = true
 gost-render-cpu.workspace = true
 gost-widgets.workspace = true
 gost-runtime.workspace = true
+
+# Optional so a headless consumer (tests, CPU-only tooling, the WASM path
+# later) does not link winit and the windowing stack. The release workflow
+# builds platform artifacts through these features.
+gost-platform = { workspace = true, optional = true }
+
+[features]
+default = []
+gpu = ["dep:gost-platform", "gost-platform/gpu"]
+gles = ["dep:gost-platform", "gost-platform/gles"]
+accessibility = ["dep:gost-platform", "gost-platform/accessibility"]
+game-activity = ["dep:gost-platform", "gost-platform/game-activity"]

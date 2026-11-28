@@ -10,6 +10,12 @@ pub use gost_widgets::{
     SectionLabel, SizedBox, Slider, Spacer, Spinner, Stack, Text, TextField, Toast, Toggle, Widget,
 };
 
+/// Windowed entry point, present only with the platform features (`gpu`,
+/// `gles`, `accessibility`, `game-activity`). Headless consumers — tests,
+/// CPU-only tooling, the future web path — get the facade without winit.
+#[cfg(feature = "gpu")]
+pub use gost_platform::{BackendInfo, PlatformApp, PresenterKind, run, run_gpu};
+
 pub mod prelude {
     pub use crate::{
         AppBar, Badge, BottomNav, Button, ButtonVariant, Card, Checkbox, Color, ColorToken, Column,

@@ -76,13 +76,23 @@ jobs:
           [[ -n "$NDK" && -d "$NDK" ]] || NDK="$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -1)"
           test -d "$NDK" || { echo "no NDK on this runner" >&2; exit 1; }
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
-          echo "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "$BIN" >> "$GITHUB_PATH"
+          # 32-bit ARM: the NDK names these compilers `armv7a-...-<API>-clang`
+          # while cc-rs looks for `arm-linux-androideabi-clang`, so the
+          # android-activity build script fails with ToolNotFound (see
+          # ci.yml, same fix, and ADR/CHANGELOG for how long it took to see).
+          {
+            echo "CC_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang"
+            echo "CXX_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang++"
+            echo "AR_armv7_linux_androideabi=$BIN/llvm-ar"
+          } >> "$GITHUB_ENV"
       # Compiled, not packaged: there is no APK scaffold yet (docs/CI.md), so
       # this publishes libraries the future Android wrapper will link against.
       - name: Build libs for the target
         run: >
-          cargo build --release --workspace --target ${{ matrix.target }}
-          --features gost-platform/gpu,gost-platform/gles,gost-platform/accessibility
+          cargo build --release -p gost-ui --target ${{ matrix.target }}
+          --features gpu,gles,accessibility,game-activity
       - name: Package
         run: |
           staging="dist/gost-ui-android-${{ matrix.target }}"
@@ -110,10 +120,12 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build staticlib for the target
+        # `gost-ui` used to have no `gost-platform` dependency at all, so the
+        # feature path `gost-platform/gpu` did not resolve for it and every
+        # iOS artifact died with exit 101. The facade now owns the features.
         run: >
           cargo rustc --release -p gost-ui --target ${{ matrix.target }}
-          --lib --crate-type staticlib
-          --features gost-platform/gpu
+          --lib --crate-type staticlib --features gpu
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "14.0"
       - name: Package

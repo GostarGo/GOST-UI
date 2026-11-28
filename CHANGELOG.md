@@ -5,6 +5,30 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versioning: [SemVer](ht
 
 ## [Unreleased]
 
+## [2.0.0-alpha.11] - 2026-11-28
+
+**CI полностью зелёный: 17 из 17.** Релизный workflow при этом показал, что
+проверки и публикация артефактов — разные вещи: `verify` (все 22 job'а)
+прошёл, десктопные артефакты собрались, а Android и iOS упали.
+
+### Fixed
+
+- **`gost-ui` не был настоящим фасадом.** У него не было зависимости на
+  `gost-platform`, поэтому релизный iOS-шаг с `--features gost-platform/gpu`
+  не мог разрешить фичу и падал с кодом 101 на обеих целях. Фасад теперь
+  владеет фичами (`gpu`, `gles`, `accessibility`, `game-activity`), зависимость
+  опциональна — headless-потребители по-прежнему не тянут winit, — а
+  `run`/`run_gpu`/`PlatformApp` реэкспортируются при включённой `gpu`.
+- **Android-артефакты собирались без бэкенда winit.** Релизный шаг просил
+  `gpu,gles,accessibility`, но Android требует ещё и `game-activity` (иначе
+  `Either "game-activity" or "native-activity" must be enabled`), поэтому
+  падали все три цели, а не только armv7.
+- **armv7: та же причина, что в CI** — cc-rs искал `arm-linux-androideabi-
+  clang++`, а в NDK он называется `armv7a-linux-androideabi24-clang++`. Хуки
+  `CC_`/`CXX_`/`AR_` добавлены и в релизный workflow: правка, сделанная только
+  в одном из двух файлов, — это правка, которой нет.
+
+
 ## [2.0.0-alpha.10] - 2026-11-28
 
 Седьмой прогон: **16 из 17** зелёных, X11-клик починился, macOS и Windows
