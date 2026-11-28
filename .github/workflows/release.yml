@@ -169,7 +169,12 @@ jobs:
             echo ""
             echo "Docs: docs/CI.md (what CI proves) and docs/CHANGELOG entries."
           } > notes.md
-          mapfile -a files < <(find dist -name "*.tar.gz")
+          # `mapfile -a files` is not a thing: `-a` belongs to no builtin's flag set,
+          # the array name is positional, and `-t` strips the newline. Bash exited
+          # 2 on the invalid option before any of the reporting below could run -
+          # which is why this step failed identically three times with a bare
+          # "exit code 2" and never printed a reason.
+          mapfile -t files < <(find dist -name "*.tar.gz")
           echo "publish: ${#files[@]} archives, sha256sums: $(wc -l < dist/SHA256SUMS)"
           gh --version
           # Every phase reports itself: this step failed twice with a bare exit
