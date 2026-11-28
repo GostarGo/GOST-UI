@@ -106,9 +106,13 @@ jobs:
       - name: Install X server, xdotool, software Vulkan
         run: |
           sudo apt-get update
+          # `libxkbcommon0` alone is not enough: winit's X11 backend loads
+          # `libxkbcommon-x11`, and without it window creation fails on an
+          # otherwise complete runner. `libxcb-xkb1` is what that library
+          # binds to.
           sudo apt-get install -y --no-install-recommends \
             xvfb x11-utils xdotool libxi6 libxtst6 mesa-vulkan-drivers libvulkan1 \
-            libxkbcommon0 dbus-x11
+            libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 dbus-x11
       - name: CPU presenter on X11
         run: xvfb-run -a --server-args="-screen 0 1280x900x24" ./scripts/ci/smoke.sh cpu
       - name: GPU presenter (Vulkan) on X11
@@ -215,9 +219,20 @@ jobs:
           # machine with "failed to find tool aarch64-linux-android-clang++".
           echo "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
       - name: Check workspace (gpu + gles + game-activity + a11y)
-        run: >
-          cargo check --workspace --target ${{ matrix.target }}
-          --features gost-platform/gpu,gost-platform/gles,gost-platform/game-activity,gost-platform/accessibility
+        run: |
+          set -o pipefail
+          cargo check --workspace --target ${{ matrix.target }} \
+            --features gost-platform/gpu,gost-platform/gles,gost-platform/game-activity,gost-platform/accessibility \
+            2>&1 | tee /tmp/android-check.log
+          status=${PIPESTATUS[0]}
+          if [[ $status -ne 0 ]]; then
+            # Job logs need repository admin rights to download, annotations do
+            # not. Surface the actual compiler error instead of a bare failure.
+            while IFS= read -r line; do
+              echo "::error title=${{ matrix.target }}::$line"
+            done < <(grep -E "^error" /tmp/android-check.log | head -5)
+          fi
+          exit $status
 
   ios-build:
     name: iOS · ${{ matrix.target }}

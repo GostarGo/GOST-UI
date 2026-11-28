@@ -35,5 +35,54 @@ fi
 
 echo "smoke: mode=$MODE wayland=${WAYLAND_DISPLAY:-none} x11=${DISPLAY:-none} expect=${GOST_SMOKE_EXPECT_BACKEND:-any}"
 # A hung compositor must fail the job, never wedge it: hard outer timeout.
-timeout "${GOST_SMOKE_WALL_TIMEOUT:-180}" \
-  "$CARGO" run "${PROFILE[@]}" -p gost-platform --features "$FEATURES" --example smoke
+#
+# `timeout` is GNU coreutils and is NOT present on the macOS runners; on
+# Windows the name resolves to `timeout.exe`, which refuses to run without an
+# interactive console and exits non-zero immediately. Both turned the CPU step
+# of their smoke job into an instant failure *before the app started*, which is
+# why `command -v` alone is not enough: `timeout.exe` exists and is wrong.
+run_with_timeout() {
+  local seconds="$1"; shift
+  if command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$seconds" "$@"
+    return $?
+  fi
+  if command -v timeout >/dev/null 2>&1 && timeout --version 2>/dev/null | grep -qi coreutils; then
+    timeout "$seconds" "$@"
+    return $?
+  fi
+  # POSIX fallback: run and watch, so a wedged compositor still fails the job.
+  "$@" &
+  local app=$!
+  ( sleep "$seconds"; kill -TERM "$app" 2>/dev/null ) &
+  local watchdog=$!
+  local rc=0
+  wait "$app" || rc=$?
+  kill "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || true
+  return "$rc"
+}
+
+LOG="$(mktemp)"
+set +e
+run_with_timeout "${GOST_SMOKE_WALL_TIMEOUT:-180}" \
+  "$CARGO" run "${PROFILE[@]}" -p gost-platform --features "$FEATURES" --example smoke \
+  2>&1 | tee "$LOG"
+STATUS=${PIPESTATUS[0]}
+set -e
+
+if [[ "$STATUS" -ne 0 ]]; then
+  # On GitHub, a bare non-zero exit leaves the reason inside a log that needs
+  # repository admin rights to download. Annotations are readable by anyone,
+  # so the actual line travels with the failure.
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    while IFS= read -r line; do
+      echo "::error title=smoke ($MODE)::${line//%/%%}"
+    done < <(grep -iE "smoke: (failed|error)|error:|panicked|No such file|not found" "$LOG" | tail -5)
+  fi
+  echo "smoke: FAILED (mode=$MODE, exit $STATUS); last lines:"
+  tail -15 "$LOG"
+  rm -f "$LOG"
+  exit "$STATUS"
+fi
+rm -f "$LOG"
