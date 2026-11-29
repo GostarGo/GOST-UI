@@ -232,6 +232,31 @@ impl UiRuntime {
         &self.theme
     }
 
+    /// Read-only inspection of the laid-out tree.
+    ///
+    /// A narrow interface over [`UiTree`] for tooling and tests: walkers that
+    /// only want to *look* at what was laid out (probes, snapshot diffs,
+    /// a11y snapshots) use this and never touch the retained tree directly,
+    /// which keeps the runtime's internals free to change.
+    ///
+    /// The raw [`UiTree`] accessor stays for the two callers that genuinely
+    /// operate on the tree as a data structure (the platform layer draws from
+    /// the scene, not the tree; the GPU presenter needs fonts).
+    pub fn inspect(&self) -> impl Iterator<Item = &gost_core::UiNode> {
+        self.tree.iter()
+    }
+
+    /// Natural (unconstrained) size of one text run in the current fonts.
+    ///
+    /// The shape of the `field-leak` finding: three probes wanted "what does
+    /// this label measure" and took the whole font registry to get it. The
+    /// question is about measurement, not about owning fonts, so the narrow
+    /// interface answers the question instead of handing out the dependency.
+    #[must_use]
+    pub fn measure_text(&self, text: &str, style: &gost_core::style::TextStyle) -> gost_core::Size {
+        self.fonts.layout(text, style, None).size
+    }
+
     pub fn tree(&self) -> &UiTree {
         &self.tree
     }

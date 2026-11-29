@@ -6,6 +6,7 @@ pub mod color;
 pub mod element;
 pub mod event;
 pub mod geometry;
+pub mod key;
 pub mod layout;
 pub mod node;
 pub mod paint;
@@ -22,8 +23,9 @@ pub use geometry::{
     Corners, Dimension, EdgeInsets, EdgeInsetsAuto, LengthPercentage, LengthPercentageAuto, Point,
     Rect, Size,
 };
+pub use key::WidgetKey;
 pub use layout::{LayoutCounts, LayoutEngine, LayoutError};
-pub use node::{NodeFlags, NodeId, SyncReport, UiNode, UiTree, WidgetKey};
+pub use node::{NodeFlags, NodeId, SyncReport, UiNode, UiTree};
 pub use paint::{Border, Gradient, GradientStop, Paint, Shadow};
 pub use path::{IconData, IconDef, IconShape, IconShapeDef, PathCommand, PathData, ShapeSource};
 pub use stats::FrameStats;

@@ -220,7 +220,7 @@ impl Element {
     /// Stable identity across frames. Without it siblings match by position,
     /// which silently moves scroll and focus when the list is reordered —
     /// see `UiTree::sync` for the exact rules.
-    pub fn key(mut self, key: impl Into<crate::node::WidgetKey>) -> Self {
+    pub fn key(mut self, key: impl Into<crate::key::WidgetKey>) -> Self {
         self.key = Some(key.into().0);
         self
     }

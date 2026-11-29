@@ -186,26 +186,6 @@ pub struct SyncReport {
     pub handlers_replaced: usize,
 }
 
-/// Stable identity for a node across frames.
-///
-/// Explicit keys are the only way to survive reordering: unkeyed siblings match
-/// positionally, so moving row 3 to position 1 moves its scroll and focus with
-/// it. That is a documented limitation, not a bug to discover in production.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WidgetKey(pub u64);
-
-impl From<u64> for WidgetKey {
-    fn from(value: u64) -> Self {
-        Self(value)
-    }
-}
-
-impl From<usize> for WidgetKey {
-    fn from(value: usize) -> Self {
-        Self(value as u64)
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct UiTree {
     nodes: Vec<UiNode>,

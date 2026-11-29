@@ -139,11 +139,20 @@ impl FontRegistry {
 
     /// Every font byte slice this registry can shape, in face order: the five
     /// embedded Inter weights, then anything the app registered.
+    /// Every face this registry can shape, as plain data for the shaper.
     #[must_use]
-    pub fn font_bytes(&self) -> Vec<&'static [u8]> {
-        let mut out = crate::INTER_BYTES.to_vec();
-        out.extend(self.extra.iter().map(|(bytes, _)| *bytes));
-        out
+    pub fn face_data(&self) -> Vec<shape::FaceData> {
+        let mut faces: Vec<shape::FaceData> = crate::INTER_BYTES
+            .iter()
+            .enumerate()
+            .map(|(index, bytes)| shape::FaceData::new(bytes, self.fonts[index].clone()))
+            .collect();
+        faces.extend(
+            self.extra
+                .iter()
+                .map(|(bytes, arc)| shape::FaceData::new(bytes, arc.clone())),
+        );
+        faces
     }
 
     /// The rasterizer for a `Glyph::face` index.
@@ -181,7 +190,7 @@ impl FontRegistry {
     /// Parsing GSUB/GPOS indices per call would dominate shaping time.
     pub fn shapers(&self) -> std::cell::Ref<'_, Shapers> {
         if self.shapers.borrow().is_none() {
-            let built = Shapers::new(self);
+            let built = Shapers::new(&self.face_data());
             *self.shapers.borrow_mut() = Some(built);
         }
         std::cell::Ref::map(self.shapers.borrow(), |slot| {

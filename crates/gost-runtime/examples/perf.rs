@@ -250,8 +250,7 @@ fn input_routing(rows: usize) {
     // Row height comes from the tree itself, so the probe follows the real
     // layout instead of assuming 40 px.
     let row_rect = runtime
-        .tree()
-        .iter()
+        .inspect()
         .find(|node| node.tag == "list-row")
         .map(|node| node.rect)
         .expect("a row exists");
@@ -361,8 +360,7 @@ fn typing_cost(rows: usize) {
         .expect("prepare");
     runtime.paint_cpu().expect("paint");
     let field = runtime
-        .tree()
-        .iter()
+        .inspect()
         .find(|node| node.tag == "text-field")
         .expect("field")
         .id;

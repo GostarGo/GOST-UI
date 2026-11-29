@@ -41,9 +41,10 @@ fn row(mode: &str, title_shrink: f32, meta_shrink: f32) {
     let mut runtime = UiRuntime::new(Size::new(393.0, 852.0), theme);
     runtime.prepare(screen).expect("prepare");
     runtime.paint_cpu().expect("paint");
-    let fonts = runtime.fonts();
+    let fonts_owner = gost_text::FontRegistry::embedded();
+    let fonts = &fonts_owner;
     let mut out = Vec::new();
-    for node in runtime.tree().iter() {
+    for node in runtime.inspect() {
         if node.tag == "title" || node.tag == "meta" {
             let content = node.text.as_ref().expect("text");
             let natural = fonts.layout(&content.text, &content.style, None).size.width;
@@ -79,17 +80,9 @@ fn solo(mode: &str, row_width: f32) {
     let mut runtime = UiRuntime::new(Size::new(393.0, 852.0), theme);
     runtime.prepare(screen).expect("prepare");
     runtime.paint_cpu().expect("paint");
-    let node = runtime
-        .tree()
-        .iter()
-        .find(|n| n.tag == "meta")
-        .expect("meta");
+    let node = runtime.inspect().find(|n| n.tag == "meta").expect("meta");
     let content = node.text.as_ref().expect("text");
-    let natural = runtime
-        .fonts()
-        .layout(&content.text, &content.style, None)
-        .size
-        .width;
+    let natural = runtime.measure_text(&content.text, &content.style).width;
     println!(
         "{mode}: row_width={row_width:.1} box={:>7.2} natural={:>7.2}",
         node.rect.width, natural

@@ -39,9 +39,10 @@ fn main() {
     let mut runtime = UiRuntime::new(Size::new(393.0, 852.0), Theme::dark());
     runtime.prepare(screen(24)).expect("prepare");
     runtime.paint_cpu().expect("paint");
-    let fonts = runtime.fonts();
+    let fonts_owner = gost_text::FontRegistry::embedded();
+    let fonts = &fonts_owner;
     let mut over = 0;
-    for node in runtime.tree().iter() {
+    for node in runtime.inspect() {
         let Some(content) = node.text.as_ref() else {
             continue;
         };

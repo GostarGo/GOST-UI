@@ -20,8 +20,6 @@ use harfrust::{Buffer, Font, ShapeOptions, ShaperFont};
 
 use gost_core::style::{TextStyle, Weight};
 
-use crate::FontRegistry;
-
 /// One positioned glyph.
 ///
 /// `cluster` is a **byte offset** into the string that produced the run — the
@@ -132,6 +130,26 @@ impl Shaper {
     }
 }
 
+/// One face as the shaper sees it: the byte slice it shapes from and the
+/// rasterizer built from the same bytes.
+///
+/// A plain-data input by design: the shaper is a function of font bytes, so it
+/// must not reach back into the registry that handed them over. That one-way
+/// flow is what removed the FontRegistry <-> Shapers tangle flagged by the
+/// structural linter (see AGENTS.md "Structural hygiene").
+#[derive(Clone)]
+pub struct FaceData {
+    pub bytes: &'static [u8],
+    pub raster: FontArc,
+}
+
+impl FaceData {
+    #[must_use]
+    pub fn new(bytes: &'static [u8], raster: FontArc) -> Self {
+        Self { bytes, raster }
+    }
+}
+
 /// The shapers belonging to a registry, built lazily and cached.
 pub struct Shapers {
     inner: Vec<Option<Shaper>>,
@@ -143,20 +161,14 @@ impl Shapers {
     /// `ab_glyph`, which uses a different parser: a broken GSUB table must not
     /// remove a font that still rasterizes.
     #[must_use]
-    pub fn new(registry: &FontRegistry) -> Self {
+    pub fn new(faces: &[FaceData]) -> Self {
         Self {
-            inner: registry
-                .font_bytes()
-                .into_iter()
-                .enumerate()
-                .map(|(index, bytes)| {
-                    // A face that cannot be parsed by the shaper still has a
-                    // rasterizer; skipping it here keeps the indices aligned
-                    // with `FontRegistry::face_arc`.
-                    registry
-                        .face_arc(index)
-                        .and_then(|arc| Shaper::new(bytes, arc.clone()))
-                })
+            // A face that cannot be parsed by the shaper still has a
+            // rasterizer; keeping the slot empty (rather than compacting) is
+            // what keeps face indices aligned with the caller's own list.
+            inner: faces
+                .iter()
+                .map(|face| Shaper::new(face.bytes, face.raster.clone()))
                 .collect(),
         }
     }
