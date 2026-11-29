@@ -119,14 +119,21 @@ jobs:
         run: xvfb-run -a --server-args="-screen 0 1280x900x24" ./scripts/ci/smoke.sh gpu llvmpipe
       - name: Pointer click reaches the runtime
         run: |
-          mkdir -p target
-          Xvfb :1 -screen 0 1280x900x24 >/tmp/xvfb.log 2>&1 &
+          # :1 failed once while a stale lock from an earlier xvfb-run step
+          # was still on disk: the job went red with no click log because this
+          # step died before the script started. Fixed display with a cleaned
+          # lock, a trap that always stops the server, and a hard server check
+          # before anything else runs.
+          rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+          Xvfb :99 -screen 0 1280x900x24 >/tmp/xvfb.log 2>&1 &
+          xvfb_pid=$!
+          trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 40); do
-            xdpyinfo -display :1 >/dev/null 2>&1 && break
+            xdpyinfo -display :99 >/dev/null 2>&1 && break
             sleep 0.25
           done
-          xdpyinfo -display :1 >/dev/null || { cat /tmp/xvfb.log; exit 1; }
-          DISPLAY=:1 dbus-run-session -- bash -c './scripts/ci/x11-click.sh 2>&1 | tee target/x11-click.log; exit ${PIPESTATUS[0]}'
+          xdpyinfo -display :99 >/dev/null || { cat /tmp/xvfb.log; exit 1; }
+          DISPLAY=:99 dbus-run-session -- bash -c './scripts/ci/x11-click.sh 2>&1 | tee target/x11-click.log; exit ${PIPESTATUS[0]}'
 
       - name: Dump X server log on failure
         if: failure()

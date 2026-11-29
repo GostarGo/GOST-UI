@@ -92,7 +92,9 @@ VoiceOver/NVDA/Orca ✗ (в CI только логический снимок Ac
 ## P5 — мобильные и POS (6–10 недель)
 
 - [ ] Android: сборка в CI есть (`android-build`: winit + wgpu Vulkan/GLES,
-      NDK), но IME/back на устройстве **не проверялись**;
+      NDK), но IME/back на устройстве **не проверялись**; артефакта в релизе
+      нет — `gost-ui` это rlib, usable `.so` требует cdylib + JNI (до alpha.15
+      release.yml публиковал пустые архивы, job убран);
 - [ ] iOS: сборка в CI есть, Metal surface собирается, safe-area **не
       проверялся**;
 - [ ] POS: Linux fbdev/DRM + CPU/GLES, evdev, сканер ШК;

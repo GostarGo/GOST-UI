@@ -137,6 +137,7 @@ PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
 | Не покрыто | Причина | Что для этого нужно |
 |---|---|---|
 | Android-эмулятор | APK-каркаса нет: `run_android` есть, упаковки нет | `platform/android/`: Gradle + GameActivity + `cargo-ndk`, затем `adb`/screenshot-ассерты |
+| Android-артефакт в релизе | `gost-ui` — rlib: `.so` не производится; пустые архивы публиковались до alpha.15, job убран | cdylib-крейт с JNI-точками входа, затем вернуть job в release.yml |
 | iOS Simulator | нет `.xcodeproj` и UIKit-обёртки surface | scaffold + `xcodebuild -destination "platform=iOS Simulator"` |
 | POS / DRM / fbdev | бэкенд не реализован | self-hosted раннер с железом |
 | Web/wasm | `gost-platform-web` не создан | джоб `wasm32-unknown-unknown` + headless-браузер |
@@ -185,11 +186,13 @@ Mailbox — `ok` за 1.2 с, Fifo — не заканчивает и один �
 
 Чего это **не** доказывает, и не притворяется:
 
-- пороги сняты на llvmpipe (Vulkan) в CI на `ubuntu-latest`. Тот же тест на
-  macOS (Metal) и Windows (DX12) — другая реализация AA и другой набор
-  расширений, поэтому красный результат там надо читать как «насколько»
-  (числа в логе), а не как «код сломан». Кросс-бэкенная сертификация паритета
-  — открытая работа, §6;
+- пороги сняты на llvmpipe (Vulkan) в CI на `ubuntu-latest`. Тот же корпус
+  при этом реально выполняется и на других бэкендах: `Test · macos/windows`
+  гоняют `cargo test --workspace --all-features` с `GOST_REQUIRE_GPU=1`, то
+  есть паритет на Metal и DX12 — часть зелёного гейта, а не открытая работа
+  (зелёные прогоны с alpha.11). Пороги по-прежнему сняты на llvmpipe, поэтому
+  красный результат на другом бэкенде читается как «насколько» (числа в логе),
+  а не как «код сломан»;
 - тест проверяет **сцену**, а не окно: swapchain, present и композитинг
   рабочего стола остаются на smoke (`smoke-macos`, `smoke-windows`,
   `smoke-wayland`/`smoke-x11`), и в частности потому, что present-режим
