@@ -295,6 +295,13 @@ fn all_clickable_widgets_are_focusable() {
         .child(gost_widgets::Toggle::new("флаг").on_change(|_| {}))
         .child(gost_widgets::Checkbox::new("галка").on_change(|_| {}))
         .child(gost_widgets::Radio::new("выбор").on_select(|| {}))
+        .child(
+            gost_widgets::Segmented::new()
+                .option("list", "Список")
+                .option("grid", "Сетка")
+                .value("list")
+                .on_change(|_| {}),
+        )
         .build(&theme);
 
     let mut runtime = UiRuntime::new(viewport(), theme);
@@ -318,6 +325,7 @@ fn all_clickable_widgets_are_focusable() {
         "toggle",
         "checkbox-row",
         "radio-row",
+        "segmented",
     ] {
         assert!(
             focusable.contains(&expected),
@@ -326,8 +334,8 @@ fn all_clickable_widgets_are_focusable() {
     }
     assert_eq!(
         focusable.len(),
-        6,
-        "six controls must mean six stops, not {focusable:?}"
+        7,
+        "seven controls must mean seven stops, not {focusable:?}"
     );
 }
 

@@ -29,8 +29,9 @@ GPU-примитивы начинаются уже в P0; P2 — доведен�
 - [x] flex-пропсы: gap, padding, align, justify, grow, wrap, `Grid` (columns);
 - [ ] ScrollView + инерция — **инерции нет**; ScrollView работает, A2d вывел
       прокрутку из layout;
-- [ ] TextField, Toggle, Checkbox, Radio, Segmented, Slider — **Segmented нет**,
-      остальные есть;
+- [x] TextField, Toggle, Checkbox, Radio, Segmented, Slider — есть все
+      (Segmented в alpha.16: один таб-стоп, стрелки, `Role::Radio` на
+      сегментах);
 - [ ] List/ListRow, AppBar, BottomNav, Tabs, Dialog, Toast, Progress, Spinner —
       **Tabs нет**, остальные есть;
 - [x] тема light/dark, токены;
@@ -137,7 +138,11 @@ VoiceOver/NVDA/Orca ✗ (в CI только логический снимок Ac
 |---|---|---|
 | 2.0.0-alpha.1 | P0: hello на GPU + CPU fallback, snapshot | выпущено |
 | 2.0.0-alpha.2 | P1: контролы, тема | выпущено (без Segmented, Tabs, инерции, image, transform) |
-| 2.0.0-alpha.3 | A0–A6: измеримость, reconciliation, damage, состояние, ввод, шейпинг, паритет CPU/GPU | этот выпуск |
+| 2.0.0-alpha.3 | A0–A6: измеримость, reconciliation, damage, состояние, ввод, шейпинг, паритет CPU/GPU | выпущено |
+| 2.0.0-alpha.4…13 | CI/CD: зелёная матрица 17/17, публикация релиза, артефакты, честная диагностика падений | выпущено |
+| 2.0.0-alpha.14 | структурная гигиена (deslop-please 0), AGENTS.md | выпущено |
+| 2.0.0-alpha.15 | честность релиза: пустые Android-архивы убраны, guards, ретракции | выпущено |
+| 2.0.0-alpha.16 | P1: Segmented (последний недостающий контрол строки), каталог и тесты | этот выпуск |
 | 2.0.0-beta.1 | P2: GPU, damage | приёмка частично не выполнена (см. выше) |
 | 2.0.0-beta.2 | P3: state, формы | state сделан в alpha.3; формы и DataGrid — нет |
 | 2.0.0-rc.1 | P4: текст, a11y | шейпинг без bidi; a11y без web и без проверки AT |

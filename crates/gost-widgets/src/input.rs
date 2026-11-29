@@ -4,8 +4,11 @@
 
 use std::rc::Rc;
 
+use gost_core::event::{EventFlow, Key};
+
 use gost_core::{
-    Align, Border, Color, Dimension, Element, Justify, Role, Shadow, TextStyle, Theme, Weight,
+    Align, Border, Color, Dimension, EdgeInsets, Element, Justify, Role, Shadow, TextStyle, Theme,
+    Weight,
 };
 
 use crate::BoolChangeHandler;
@@ -381,6 +384,147 @@ impl Widget for Radio {
             row = row.on_click(move || handler());
         }
         interactive(row, Role::Radio, self.disabled)
+    }
+}
+
+/// A horizontal group of mutually exclusive options: one value out of N,
+/// every option the same width, the selection moved by tap or by arrow keys.
+///
+/// Keyboard follows the one-tab-stop rule (ADR-021): the whole control is a
+/// single stop, ArrowLeft/ArrowRight move the selection inside it and fire
+/// `on_change` per move. The segments are `Role::Radio` in the accessibility
+/// tree because the semantics are exactly "one of many"; whether a screen
+/// reader announces the selected state is still an open gap (ROADMAP P4).
+#[derive(Clone, Default)]
+pub struct Segmented {
+    options: Vec<(String, String)>,
+    value: String,
+    disabled: bool,
+    on_change: Option<TextChangeHandler>,
+}
+
+impl Segmented {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds one option. `id` is what `on_change` reports; it must be unique —
+    /// duplicated ids collapse into one segment, last label wins.
+    #[must_use]
+    pub fn option(mut self, id: impl Into<String>, label: impl Into<String>) -> Self {
+        self.options.push((id.into(), label.into()));
+        self
+    }
+
+    /// The currently selected option id. A value that matches no option means
+    /// "nothing selected"; the first ArrowRight selects the first option.
+    #[must_use]
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.value = value.into();
+        self
+    }
+
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub fn on_change(mut self, handler: impl Fn(&str) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+
+    fn index_of(&self, id: &str) -> Option<usize> {
+        self.options
+            .iter()
+            .position(|(candidate, _)| candidate == id)
+    }
+
+    fn select(&self, index: usize) -> Option<String> {
+        self.options.get(index).map(|(id, _)| id.clone())
+    }
+}
+
+impl Widget for Segmented {
+    fn build(&self, theme: &Theme) -> Element {
+        let mut container = Element::new("segmented")
+            .width_full()
+            .row()
+            .height(36.0)
+            .padding(EdgeInsets::all(3.0))
+            .gap(2.0)
+            .radius(9.0)
+            .background(theme.colors.inset)
+            .on_key_down({
+                let this = self.clone();
+                move |key, _modifiers| {
+                    if this.options.is_empty() || this.disabled {
+                        return EventFlow::Continue;
+                    }
+                    let current = this.index_of(&this.value);
+                    let next = match (key, current) {
+                        (Key::ArrowRight, Some(i)) => Some((i + 1) % this.options.len()),
+                        (Key::ArrowRight, None) => Some(0),
+                        (Key::ArrowLeft, Some(i)) => {
+                            Some((i + this.options.len() - 1) % this.options.len())
+                        }
+                        (Key::ArrowLeft, None) => Some(this.options.len() - 1),
+                        _ => None,
+                    };
+                    match next.and_then(|i| this.select(i)) {
+                        Some(id) if id != this.value => {
+                            if let Some(handler) = &this.on_change {
+                                handler(&id);
+                            }
+                            EventFlow::Stop
+                        }
+                        _ => EventFlow::Continue,
+                    }
+                }
+            });
+        let disabled = self.disabled;
+        for (id, label) in &self.options {
+            // ids are unique (documented on `option`), so comparing the id is
+            // the same as comparing indices — and reads better
+            let is_selected = self.value == *id;
+            let mut segment = Element::new("segmented-option")
+                .grow(1.0)
+                .min_width(0.0)
+                .height(30.0)
+                .radius(7.0)
+                .role(Role::Radio)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .label(label.clone())
+                .font(
+                    TextStyle::new(13.0)
+                        .weight(Weight::Medium)
+                        .color(if is_selected {
+                            Color::WHITE
+                        } else {
+                            theme.colors.text
+                        }),
+                );
+            if is_selected {
+                segment = segment.background(theme.colors.accent);
+            }
+            if let Some(handler) = &self.on_change {
+                let handler = Rc::clone(handler);
+                let id = id.clone();
+                segment = segment.on_click(move || {
+                    // `disabled` is captured by value: the closure must not
+                    // borrow `self`, which build() does not own.
+                    if !disabled {
+                        handler(&id);
+                    }
+                });
+            }
+            container = container.child(segment);
+        }
+        interactive(container, Role::Generic, self.disabled)
     }
 }
 

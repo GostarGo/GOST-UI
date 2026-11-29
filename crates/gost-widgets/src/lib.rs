@@ -55,7 +55,7 @@ pub use icons::IconKind;
 pub use basic::{Button, ButtonVariant, Card, SectionLabel, Text};
 pub use feedback::{Badge, ProgressBar, Spinner, Toast};
 pub use icon::Icon;
-pub use input::{Checkbox, IconButton, Radio, Slider, TextField, Toggle};
+pub use input::{Checkbox, IconButton, Radio, Segmented, Slider, TextField, Toggle};
 pub use layout::{Column, Row, SizedBox, Spacer, Stack};
 pub use list::{Grid, List, ListRow, ScrollView};
 pub use nav::{AppBar, BottomNav, Dialog, NavItem, NavKind};
