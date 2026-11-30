@@ -47,6 +47,16 @@ def next_version(current: str, kind: str) -> str:
         if stage is None:
             return f"{major}.{minor}.{patch}-alpha.1"
         return f"{major}.{minor}.{patch}-{stage}.{serial + 1}"
+    if kind == "beta":
+        # The stage transition itself: alpha.N -> beta.1, beta.N -> beta.N+1.
+        # From rc or a stable release it is an error, not a silent downgrade -
+        # the stage ladder only moves forward (version_code already orders
+        # alpha=1 < beta=2 < rc=3 < stable=9).
+        if stage == "beta":
+            return f"{major}.{minor}.{patch}-beta.{serial + 1}"
+        if stage == "alpha":
+            return f"{major}.{minor}.{patch}-beta.1"
+        fail(f"cannot bump {current!r} with 'beta': only alpha and beta qualify")
     if kind == "release":
         if stage is None:
             fail("already a stable release")
@@ -190,7 +200,7 @@ def tag() -> None:
 def main() -> None:
     args = sys.argv[1:]
     if not args:
-        print("usage: version.sh show|check|tag|bump <prerelease|release|major|minor|patch>")
+        print("usage: version.sh show|check|tag|bump <prerelease|beta|release|major|minor|patch>")
         raise SystemExit(2)
     command = args[0]
     if command == "show":
