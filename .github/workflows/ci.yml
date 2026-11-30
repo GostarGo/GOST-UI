@@ -119,25 +119,46 @@ jobs:
         run: xvfb-run -a --server-args="-screen 0 1280x900x24" ./scripts/ci/smoke.sh gpu llvmpipe
       - name: Pointer click reaches the runtime
         run: |
-          # :1 failed once while a stale lock from an earlier xvfb-run step
-          # was still on disk: the job went red with no click log because this
-          # step died before the script started. Fixed display with a cleaned
-          # lock, a trap that always stops the server, and a hard server check
-          # before anything else runs.
-          rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
-          Xvfb :99 -screen 0 1280x900x24 >/tmp/xvfb.log 2>&1 &
-          xvfb_pid=$!
-          trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do
-            xdpyinfo -display :99 >/dev/null 2>&1 && break
-            sleep 0.25
-          done
-          xdpyinfo -display :99 >/dev/null || { cat /tmp/xvfb.log; exit 1; }
+          # Two known failure shapes here, both once red with no click log:
+          # a stale lock left by an earlier xvfb-run step (:1), and a server
+          # that did not answer within its first window on a loaded runner.
+          # Fixed display, cleaned lock, a trap that always stops the server,
+          # one retry, and every failure annotated - the next red run must
+          # explain itself in annotations, not in a log nobody can download.
+          start_xvfb() {
+            rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+            Xvfb :99 -screen 0 1280x900x24 >/tmp/xvfb.log 2>&1 &
+            xvfb_pid=$!
+            trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
+            for _ in $(seq 1 80); do
+              xdpyinfo -display :99 >/dev/null 2>&1 && return 0
+              sleep 0.25
+            done
+            return 1
+          }
+          if ! start_xvfb; then
+            echo "::error title=Xvfb::did not answer xdpyinfo within 20s; retrying once"
+            if ! start_xvfb; then
+              echo "::error title=Xvfb::second attempt failed; server log:"
+              tail -10 /tmp/xvfb.log | while IFS= read -r line; do
+                [[ -n "$line" ]] && echo "::error title=xvfb.log::${line//%/%%}"
+              done
+              exit 1
+            fi
+          fi
           DISPLAY=:99 dbus-run-session -- bash -c './scripts/ci/x11-click.sh 2>&1 | tee target/x11-click.log; exit ${PIPESTATUS[0]}'
 
       - name: Dump X server log on failure
         if: failure()
-        run: cat /tmp/xvfb.log || true
+        run: |
+          # `cat` alone feeds the job log nobody can download; the annotation
+          # is what survives for a reader without admin rights.
+          cat /tmp/xvfb.log || true
+          if [[ -s /tmp/xvfb.log ]]; then
+            tail -10 /tmp/xvfb.log | while IFS= read -r line; do
+              [[ -n "$line" ]] && echo "::error title=xvfb.log::${line//%/%%}"
+            done
+          fi
       - name: Annotate the smoke log
         if: failure()
         shell: bash
