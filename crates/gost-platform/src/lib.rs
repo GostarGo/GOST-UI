@@ -388,6 +388,9 @@ fn build_accesskit_update(runtime: &UiRuntime) -> TreeUpdate {
             gost_core::Role::Dialog => A11yRole::Dialog,
             gost_core::Role::Navigation => A11yRole::Navigation,
             gost_core::Role::Image => A11yRole::Image,
+            gost_core::Role::Tab => A11yRole::Tab,
+            gost_core::Role::TabList => A11yRole::TabList,
+            gost_core::Role::TabPanel => A11yRole::TabPanel,
             gost_core::Role::Generic => A11yRole::GenericContainer,
         };
         let mut accessible = Node::new(role);

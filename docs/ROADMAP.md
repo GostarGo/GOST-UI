@@ -32,8 +32,8 @@ GPU-примитивы начинаются уже в P0; P2 — доведен�
 - [x] TextField, Toggle, Checkbox, Radio, Segmented, Slider — есть все
       (Segmented в alpha.16: один таб-стоп, стрелки, `Role::Radio` на
       сегментах);
-- [ ] List/ListRow, AppBar, BottomNav, Tabs, Dialog, Toast, Progress, Spinner —
-      **Tabs нет**, остальные есть;
+- [x] List/ListRow, AppBar, BottomNav, Tabs, Dialog, Toast, Progress, Spinner —
+      есть все (Tabs в alpha.17: TabList/Tab/TabPanel, один таб-стоп);
 - [x] тема light/dark, токены;
 - [x] клавиатурный фокус и Tab-порядок (A4: один таб-стоп на контрол, ADR-021);
 - [ ] GPU: linear/radial gradients ✓, box-shadow ✓, image/object-fit ✗,

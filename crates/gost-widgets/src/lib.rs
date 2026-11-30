@@ -58,4 +58,4 @@ pub use icon::Icon;
 pub use input::{Checkbox, IconButton, Radio, Segmented, Slider, TextField, Toggle};
 pub use layout::{Column, Row, SizedBox, Spacer, Stack};
 pub use list::{Grid, List, ListRow, ScrollView};
-pub use nav::{AppBar, BottomNav, Dialog, NavItem, NavKind};
+pub use nav::{AppBar, BottomNav, Dialog, NavItem, NavKind, Tabs};

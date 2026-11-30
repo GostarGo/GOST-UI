@@ -1124,7 +1124,18 @@ impl UiRuntime {
             InputEvent::PointerDown(raw) => {
                 let chain = self.tree.hit_chain(raw.position);
                 let info = self.pointer_info(&chain, raw.position, raw.button, raw.modifiers);
-                let Some(target) = chain.last().copied() else {
+                // The activation owner is the nearest node on the chain that
+                // can be activated at all — a click handler or a focus stop —
+                // which is exactly what `hit_test` returns. `chain.last()` is
+                // the deepest *painted* node and can be a handler-less leaf:
+                // tapping the label of a `ListRow` pressed the text child, and
+                // the row's click was silently swallowed (found by the Tabs
+                // pane test, not by reading this code).
+                let Some(target) = self
+                    .tree
+                    .hit_test(raw.position)
+                    .or_else(|| chain.last().copied())
+                else {
                     // Nothing was hit: hover still has to be cleared, or the
                     // widget left behind keeps painting itself hot.
                     let hover_changed = self.set_hover(chain);

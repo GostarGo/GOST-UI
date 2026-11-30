@@ -36,6 +36,9 @@ pub enum Role {
     Dialog,
     Navigation,
     Image,
+    Tab,
+    TabList,
+    TabPanel,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -4,11 +4,14 @@
 
 use std::rc::Rc;
 
+use gost_core::event::{EventFlow, Key};
+
 use gost_core::{
-    Align, Color, ColorToken, Corners, Element, Justify, Role, Shadow, TextStyle, Theme, Weight,
+    Align, Border, Color, ColorToken, Corners, Element, Justify, Role, Shadow, TextStyle, Theme,
+    Weight,
 };
 
-use crate::Widget;
+use crate::{TextChangeHandler, Widget, interactive};
 
 pub struct AppBar {
     title: String,
@@ -335,5 +338,176 @@ impl Widget for Dialog {
             dialog = dialog.child(actions);
         }
         dialog
+    }
+}
+
+/// A tab container: a strip of headers plus the content of the active tab.
+///
+/// The active id comes from the caller — same view-of-state contract as
+/// `Segmented`. The strip is ONE tab stop (ADR-021); arrows move the active
+/// header and fire `on_change`, clicks select directly. Accessibility roles
+/// follow the platform convention: the strip is `TabList`, every header is a
+/// `Tab`, and the content pane is a `TabPanel`.
+pub struct Tabs {
+    tabs: Vec<(String, String, Box<dyn Widget>)>,
+    active: String,
+    disabled: bool,
+    on_change: Option<TextChangeHandler>,
+}
+
+impl Tabs {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: String::new(),
+            disabled: false,
+            on_change: None,
+        }
+    }
+
+    /// Adds a tab. `id` is what `on_change` reports; duplicated ids collapse,
+    /// last content wins (documented, same contract as `Segmented::option`).
+    #[must_use]
+    pub fn tab(
+        mut self,
+        id: impl Into<String>,
+        title: impl Into<String>,
+        content: impl Widget + 'static,
+    ) -> Self {
+        self.tabs.push((id.into(), title.into(), Box::new(content)));
+        self
+    }
+
+    #[must_use]
+    pub fn active(mut self, active: impl Into<String>) -> Self {
+        self.active = active.into();
+        self
+    }
+
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub fn on_change(mut self, handler: impl Fn(&str) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+
+    fn index_of(&self, id: &str) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|(candidate, _, _)| candidate == id)
+    }
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Widget for Tabs {
+    fn build(&self, theme: &Theme) -> Element {
+        let active_index = self.index_of(&self.active);
+        let disabled = self.disabled;
+
+        // The strip: one stop, arrows move the active header.
+        let mut strip = Element::new("tabs-strip")
+            .width_full()
+            .row()
+            .gap(2.0)
+            .on_key_down({
+                // Owned captures, not `self.clone()`: `Box<dyn Widget>` is not
+                // Clone, and the strip only needs ids, the active id, the flag
+                // and the handler.
+                let ids: Vec<String> = self.tabs.iter().map(|(id, _, _)| id.clone()).collect();
+                let active = self.active.clone();
+                let disabled = self.disabled;
+                let handler = self.on_change.clone();
+                move |key, _modifiers| {
+                    if ids.is_empty() || disabled {
+                        return EventFlow::Continue;
+                    }
+                    let current = ids.iter().position(|candidate| *candidate == active);
+                    let next = match (key, current) {
+                        (Key::ArrowRight, Some(i)) => Some((i + 1) % ids.len()),
+                        (Key::ArrowRight, None) => Some(0),
+                        (Key::ArrowLeft, Some(i)) => Some((i + ids.len() - 1) % ids.len()),
+                        (Key::ArrowLeft, None) => Some(ids.len() - 1),
+                        _ => None,
+                    };
+                    match next.and_then(|i| ids.get(i).cloned()) {
+                        Some(id) if id != active => {
+                            if let Some(handler) = &handler {
+                                handler(&id);
+                            }
+                            EventFlow::Stop
+                        }
+                        _ => EventFlow::Continue,
+                    }
+                }
+            })
+            .role(Role::TabList);
+
+        for (index, (id, title, _)) in self.tabs.iter().enumerate() {
+            let is_active = active_index == Some(index);
+            let mut header = Element::new("tabs-header")
+                .grow(1.0)
+                .min_width(0.0)
+                .height(40.0)
+                .role(Role::Tab)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .label(title.clone())
+                .font(
+                    TextStyle::new(13.0)
+                        .weight(Weight::Medium)
+                        .color(if is_active {
+                            theme.colors.accent
+                        } else {
+                            theme.colors.text
+                        }),
+                )
+                .border(Border::new(
+                    2.0,
+                    if is_active {
+                        theme.colors.accent
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ));
+            if let Some(handler) = &self.on_change {
+                let handler = Rc::clone(handler);
+                let id = id.clone();
+                header = header.on_click(move || {
+                    if !disabled {
+                        handler(&id);
+                    }
+                });
+            }
+            strip = strip.child(header);
+        }
+
+        // The content of the active tab; a TabPanel even when nothing is
+        // active, so the role is stable across frames.
+        let content = Element::new("tabs-panel")
+            .width_full()
+            .role(Role::TabPanel)
+            .child(
+                active_index
+                    .and_then(|i| self.tabs.get(i))
+                    .map(|(_, _, widget)| widget.build(theme))
+                    .unwrap_or_else(|| Element::new("tabs-empty")),
+            );
+
+        Element::new("tabs")
+            .width_full()
+            .column()
+            .child(interactive(strip, Role::TabList, self.disabled))
+            .child(content)
     }
 }
