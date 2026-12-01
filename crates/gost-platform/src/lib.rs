@@ -342,6 +342,9 @@ struct Handler<A: PlatformApp> {
     last_tick: Instant,
     next_frame: Instant,
     last_frame: Instant,
+    /// Frame clock for runtime-owned scroll momentum; separate from
+    /// `last_frame`, which the app's animation callbacks own.
+    last_anim_tick: Instant,
     #[cfg(feature = "accessibility")]
     accessibility: Option<A11yAdapter>,
     #[cfg(feature = "accessibility")]
@@ -445,6 +448,7 @@ impl<A: PlatformApp> Handler<A> {
             last_tick: Instant::now(),
             next_frame: Instant::now() + Duration::from_millis(16),
             last_frame: Instant::now(),
+            last_anim_tick: Instant::now(),
             #[cfg(feature = "accessibility")]
             accessibility: None,
             #[cfg(feature = "accessibility")]
@@ -1058,6 +1062,22 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
         }
         let now = Instant::now();
         let mut deadline = self.next_tick;
+        // Runtime-owned animations (scroll momentum) drive frames themselves:
+        // they need a tick at ~60 Hz while spinning, then stop asking. The
+        // elapsed time comes from the frame clock, so decay stays tied to real
+        // time even if a frame was late.
+        if self.runtime.has_active_animations() {
+            // Dedicated clock: `last_frame` belongs to the app's animation
+            // contract below, and stealing it desynced that elapsed time.
+            let elapsed = now
+                .saturating_duration_since(self.last_anim_tick)
+                .as_secs_f32();
+            self.last_anim_tick = now;
+            if self.runtime.advance_animations(elapsed) {
+                self.update();
+            }
+            deadline = deadline.min(now + std::time::Duration::from_millis(16));
+        }
         if self.app.wants_animation() {
             if now >= self.next_frame {
                 let elapsed = now.saturating_duration_since(self.last_frame);

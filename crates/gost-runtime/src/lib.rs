@@ -6,7 +6,10 @@
 #![forbid(unsafe_code)]
 
 pub mod input;
+pub mod scroll_inertia;
 pub mod state;
+
+use scroll_inertia::Momentum;
 
 use std::path::Path;
 use std::rc::Rc;
@@ -95,6 +98,10 @@ pub struct UiRuntime {
     /// cheaply (a scroll step, moved geometry) and damage must be recomputed
     /// in full.
     damage_full: bool,
+    /// The scrollable node currently carrying momentum, its velocity and the
+    /// pixel bounds it must stop at. One at a time, by design: two spinning
+    /// scrollers under one pointer is not a state the input model has.
+    momentum: Option<crate::scroll_inertia::Momentum>,
     /// Focused node to restore when the innermost modal scope goes away.
     scope_return: Vec<(NodeId, u32)>,
     /// Editing state per arena slot, tagged with the slot generation.
@@ -140,6 +147,7 @@ impl UiRuntime {
             focus_generation: 0,
             scene_focus: None,
             damage_full: false,
+            momentum: None,
             scope_return: Vec::new(),
             inputs: Vec::new(),
             hovered: Vec::new(),
@@ -188,6 +196,10 @@ impl UiRuntime {
         if !self.tree.is_alive(id) {
             return false;
         }
+        // A runtime write takes ownership of the node's scroll: the override
+        // survives rebuilds, so a wheel step while the app is mid-flight does
+        // not get reverted by the next `view()` call.
+        let override_changed = self.tree.set_scroll_override(id, x, y);
         let changed = {
             let state = self.touch_state(id);
             let was_different = state.scroll_x != x || state.scroll_y != y;
@@ -195,7 +207,7 @@ impl UiRuntime {
             state.scroll_y = y;
             was_different
         };
-        if changed {
+        if changed || override_changed {
             // See the doc above: a real scroll step invalidates the candidate
             // set for the whole subtree, so damage is recomputed in full.
             // An unchanged offset must NOT do that, or a screen that sets
@@ -203,7 +215,7 @@ impl UiRuntime {
             self.damage_full = true;
             self.mark_paint(id);
         }
-        changed
+        changed || override_changed
     }
 
     /// Returns the state slot for a live node, resetting it when the slot has
@@ -305,6 +317,13 @@ impl UiRuntime {
         self.stats.handlers_replaced = report.handlers_replaced;
         self.stats.new_nodes = self.tree.len().saturating_sub(arena_before);
         self.stats.dropped_nodes = report.dropped;
+        // Momentum riding a node that the rebuild removed dies with it; a
+        // recycled slot is a different widget, not a continuation.
+        if self.momentum.as_ref().is_some_and(|m| {
+            !self.tree.is_alive(m.node) || self.tree.generation(m.node) != m.generation
+        }) {
+            self.momentum = None;
+        }
         if report.scrolled > 0 {
             // A description-driven scroll (`Element::scroll`, what `ScrollView`
             // emits) never goes through `set_scroll`, so without this signal
@@ -942,6 +961,139 @@ impl UiRuntime {
         self.paint_cpu()
     }
 
+    /// Default wheel behaviour: scrolls the nearest clipped ancestor of the
+    /// hit chain and starts its momentum. Returns true when something moved.
+    ///
+    /// Bounds come from the laid-out tree, not from the widget: the scroll
+    /// range of a clip node is `content_bottom - viewport_height`, recomputed
+    /// per event, so a tree that shrank mid-spin stops at the new bound.
+    fn wheel_scroll_default(&mut self, chain: &[NodeId], delta: f32) -> bool {
+        // Deepest clipped ancestor of the hit node (the hit node itself
+        // included): clip marks a scroll viewport per ADR-019.
+        let Some(viewport) = chain
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.tree.get(*id).is_some_and(|node| node.style.clip))
+        else {
+            return false;
+        };
+        let Some(max_offset) = self.scroll_max_offset(viewport) else {
+            return false;
+        };
+        if max_offset <= 0.0 {
+            return false;
+        }
+        let current = self
+            .tree
+            .get(viewport)
+            .map(|node| node.scroll.y)
+            .unwrap_or(0.0);
+        let helper = Momentum {
+            node: viewport,
+            generation: 0,
+            velocity: 0.0,
+        };
+        let moved = helper.step_now(current, delta, max_offset);
+        if !self.set_scroll(viewport, 0.0, moved) {
+            return false;
+        }
+        // Immediate wheel response also carries momentum: a fast trackpad
+        // emits many small deltas, and their kicks accumulate into a coast.
+        let velocity = self
+            .momentum
+            .as_ref()
+            .map_or(0.0, |m| if m.node == viewport { m.velocity } else { 0.0 });
+        let kicked = Momentum::kicked(
+            &Momentum {
+                node: viewport,
+                generation: 0,
+                velocity: 0.0,
+            },
+            velocity,
+            delta,
+        );
+        let generation = self.tree.generation(viewport);
+        self.momentum = Some(Momentum {
+            node: viewport,
+            generation,
+            velocity: kicked,
+        });
+        true
+    }
+
+    /// Content-driven scroll bound of a clipped node, or None when the node
+    /// does not exist. The content bottom is the deepest laid-out child edge;
+    /// children live in content space, so no scroll correction applies here.
+    fn scroll_max_offset(&self, viewport: NodeId) -> Option<f32> {
+        let node = self.tree.get(viewport)?;
+        let content_bottom = node
+            .children
+            .iter()
+            .filter_map(|&child| self.tree.get(child))
+            .map(|child| child.rect.y + child.rect.height)
+            .fold(0.0_f32, f32::max);
+        Some((content_bottom - node.rect.height).max(0.0))
+    }
+
+    /// Advances every runtime-owned animation by `dt` seconds. Returns true
+    /// when a frame is needed. `dt` is always caller-supplied: the physics
+    /// must stay testable without a wall clock.
+    pub fn advance_animations(&mut self, dt: f32) -> bool {
+        if dt <= 0.0 {
+            return self.momentum.is_some();
+        }
+        let Some(momentum) = self.momentum else {
+            return false;
+        };
+        // A dead or recycled node ends its spin; nothing else does.
+        if !self.tree.is_alive(momentum.node)
+            || self.tree.generation(momentum.node) != momentum.generation
+        {
+            self.momentum = None;
+            return false;
+        }
+        let max_offset = self.scroll_max_offset(momentum.node).unwrap_or(0.0);
+        let offset = self
+            .tree
+            .get(momentum.node)
+            .map(|node| node.scroll.y)
+            .unwrap_or(0.0);
+        let (velocity, moved) = momentum.integrate(momentum.velocity, dt, offset, max_offset);
+        self.set_scroll(momentum.node, 0.0, moved);
+        if velocity == 0.0 || moved >= max_offset || moved <= 0.0 {
+            // Settled: decayed out, or pinned at either bound.
+            let pinned = moved >= max_offset || moved <= 0.0;
+            self.momentum = if pinned || velocity == 0.0 {
+                None
+            } else {
+                Some(Momentum {
+                    node: momentum.node,
+                    generation: momentum.generation,
+                    velocity,
+                })
+            };
+        } else {
+            self.momentum = Some(Momentum {
+                node: momentum.node,
+                generation: momentum.generation,
+                velocity,
+            });
+        }
+        true
+    }
+
+    /// Whether a runtime-owned animation (scroll momentum) is still running.
+    /// The platform extends its wait deadline while this is true, so a fling
+    /// keeps animating an otherwise idle screen.
+    #[must_use]
+    pub fn has_active_animations(&self) -> bool {
+        match &self.momentum {
+            Some(m) => self.tree.is_alive(m.node) && self.tree.generation(m.node) == m.generation,
+            None => false,
+        }
+    }
+
     pub fn fonts(&self) -> &FontRegistry {
         self.fonts.as_ref()
     }
@@ -1236,13 +1388,21 @@ impl UiRuntime {
                     gost_core::PointerButton::Primary,
                     modifiers,
                 );
-                let flow = self.bubble(chain, info, |node, info| {
+                let flow = self.bubble(chain.clone(), info, |node, info| {
                     node.on_wheel
                         .as_ref()
                         .map(|handler| handler(delta, info.modifiers))
                         .unwrap_or(EventFlow::Continue)
                 });
-                flow.is_stop()
+                if flow.is_stop() {
+                    return true;
+                }
+                // No handler claimed the wheel: the runtime scrolls the
+                // nearest clipped ancestor itself. Before this existed, a
+                // ScrollView only scrolled when the app rebuilt the screen
+                // with a new offset — the widget was a viewer of a number
+                // nothing ever changed.
+                self.wheel_scroll_default(&chain, delta)
             }
             InputEvent::KeyDown { key, modifiers } => {
                 let Some(focused) = self.focus else {

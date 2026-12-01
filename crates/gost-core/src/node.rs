@@ -110,6 +110,11 @@ pub struct UiNode {
     pub rect: Rect,
     /// Paint-time offset for this node's descendants; see `Element::scroll`.
     pub scroll: Point,
+    /// Runtime-owned scroll position. When set, the description's scroll value
+    /// is ignored for this node: the wheel/fling moved the content, and the
+    /// user's scroll position must survive app rebuilds of the same widget.
+    /// Cleared when the slot is recycled for a different node.
+    pub scroll_override: Option<f32>,
     /// If set, this node's subtree is re-described when the state changes.
     pub region: Option<crate::element::RegionBinding>,
     /// Seed value for an editable field; see `Element::input_seed`.
@@ -302,6 +307,7 @@ impl UiTree {
                 aria_label,
                 rect: Rect::ZERO,
                 scroll,
+                scroll_override: None,
                 on_click,
                 on_click_at,
                 on_pointer_move,
@@ -337,6 +343,7 @@ impl UiTree {
                 aria_label,
                 rect: Rect::ZERO,
                 scroll,
+                scroll_override: None,
                 on_click,
                 on_click_at,
                 on_pointer_move,
@@ -505,7 +512,14 @@ impl UiTree {
             node.icon = icon;
         }
         if scroll_changed {
-            node.scroll = scroll;
+            // A runtime-owned override (the user's wheel/fling position) beats
+            // the description: rebuilding the same widget must not jump the
+            // content back to the offset the code compiled in. Cleared
+            // explicitly by the runtime when the node dies.
+            node.scroll = match node.scroll_override {
+                Some(y) => Point::new(node.scroll.x, y),
+                None => scroll,
+            };
             report.scrolled += 1;
         }
         if region_changed {
@@ -727,6 +741,22 @@ impl UiTree {
         let root = self.root?;
         let root_rect = self.painted_rect(root)?;
         self.hit_test_inner(root, point, root_rect, Point::ZERO)
+    }
+
+    /// Runtime write of one node's paint-time scroll, taking ownership of it.
+    /// Returns whether the offset actually changed. Also updates `node.scroll`
+    /// directly, so the next painted frame moves without waiting for a sync.
+    pub fn set_scroll_override(&mut self, id: NodeId, x: f32, y: f32) -> bool {
+        let Some(node) = self.nodes.get_mut(id.0) else {
+            return false;
+        };
+        if !node.alive {
+            return false;
+        }
+        let changed = node.scroll.y != y || node.scroll.x != x;
+        node.scroll = Point::new(x, y);
+        node.scroll_override = Some(y);
+        changed
     }
 
     /// Whether any live node still needs geometry.

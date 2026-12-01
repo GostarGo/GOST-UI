@@ -27,8 +27,9 @@ GPU-примитивы начинаются уже в P0; P2 — доведен�
 ## P1 — layout, контролы, GPU-примитивы (3–4 недели)
 
 - [x] flex-пропсы: gap, padding, align, justify, grow, wrap, `Grid` (columns);
-- [ ] ScrollView + инерция — **инерции нет**; ScrollView работает, A2d вывел
-      прокрутку из layout;
+- [x] ScrollView + инерция (alpha.19: дефолтный wheel→scroll в рантайме,
+      momentum с замкнутым интегралом затухания, платформенный тик ~60 Гц до
+      успокоения);
 - [x] TextField, Toggle, Checkbox, Radio, Segmented, Slider — есть все
       (Segmented в alpha.16: один таб-стоп, стрелки, `Role::Radio` на
       сегментах);
