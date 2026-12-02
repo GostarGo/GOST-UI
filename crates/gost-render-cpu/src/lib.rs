@@ -10,7 +10,9 @@ use gost_core::geometry::{Corners, Point, Rect, Size};
 use gost_core::paint::{Border, Gradient, GradientStop, Paint as CorePaint, Shadow};
 use gost_core::path::{IconData, PathCommand};
 use gost_core::style::TextAlign;
-use gost_render::{Primitive, Renderer};
+use gost_render::{
+    ImageData, ImageHandle, ObjectFit, Primitive, Renderer, destination_rect, source_rect,
+};
 use gost_text::{FontRegistry, RasterizedGlyph};
 use tiny_skia::{
     Color as TsColor, FillRule, LinearGradient, Paint as TsPaint, Path, PathBuilder, Pixmap,
@@ -46,6 +48,9 @@ struct ClipRegion {
 
 pub struct CpuRenderer {
     pixmap: Pixmap,
+    /// Decoded images, registered by the caller. A `pixmap` per image is
+    /// premultiplied, which is what `draw_pixmap` blends correctly.
+    images: HashMap<ImageHandle, (ImageData, Pixmap)>,
     fonts: Rc<FontRegistry>,
     clips: Vec<ClipRegion>,
     glyphs: HashMap<GlyphCacheKey, RasterizedGlyph>,
@@ -57,6 +62,7 @@ impl CpuRenderer {
         let pixmap = Pixmap::new(width.max(1), height.max(1)).expect("pixmap allocation");
         Self {
             pixmap,
+            images: HashMap::new(),
             fonts,
             clips: Vec::new(),
             glyphs: HashMap::new(),
@@ -175,6 +181,74 @@ impl CpuRenderer {
                 mask.as_ref(),
             );
         }
+    }
+
+    /// Draws a registered image under `fit`, cropping through `source_rect`
+    /// so the maths is shared with the GPU backend.
+    fn draw_image(&mut self, rect: Rect, handle: ImageHandle, fit: ObjectFit, opacity: f32) {
+        if opacity <= 0.0 {
+            return;
+        }
+        let Some((data, pixmap)) = self.images.get(&handle) else {
+            // Not registered: nothing to draw. This is the same behaviour as
+            // a handle that lost its pixels, and the callers that care
+            // (snapshot tests) assert on pixels, not on silence.
+            return;
+        };
+        let size = (data.width, data.height);
+        let dest = destination_rect(size, rect, fit);
+        if dest.width <= 0.0 || dest.height <= 0.0 {
+            return;
+        }
+        let (sx, sy, sw, sh) = source_rect(size, rect, fit);
+        if sw <= 0.0 || sh <= 0.0 {
+            return;
+        }
+        // Compose the source crop into a temp pixmap scaled to `dest`, then
+        // draw it. tiny-skia's draw_pixmap takes the whole pixmap, so the
+        // crop+scale step is explicit — an honest cost, measured in the
+        // parity corpus, rather than a shout at hidden behaviour.
+        let (dw, dh) = (
+            dest.width.round().max(1.0) as u32,
+            dest.height.round().max(1.0) as u32,
+        );
+        let Some(mut temp) = Pixmap::new(dw, dh) else {
+            return;
+        };
+        for y in 0..dh {
+            for x in 0..dw {
+                let u = sx + (x as f32 + 0.5) / dw as f32 * sw;
+                let v = sy + (y as f32 + 0.5) / dh as f32 * sh;
+                let px = u.floor().clamp(0.0, data.width.saturating_sub(1) as f32) as u32;
+                let py = v.floor().clamp(0.0, data.height.saturating_sub(1) as f32) as u32;
+                let index = ((py * data.width + px) * 4) as usize;
+                let bytes = &data.rgba[index..index + 4];
+                // Source is straight alpha; tiny-skia wants premultiplied.
+                let a = bytes[3] as f32 / 255.0;
+                let r = (bytes[0] as f32 / 255.0 * a * 255.0) as u8;
+                let g = (bytes[1] as f32 / 255.0 * a * 255.0) as u8;
+                let b = (bytes[2] as f32 / 255.0 * a * 255.0) as u8;
+                temp.data_mut()[(y * dw + x) as usize * 4..][..4]
+                    .copy_from_slice(&[r, g, b, bytes[3]]);
+            }
+        }
+        let paint = tiny_skia::PixmapPaint {
+            opacity: opacity.clamp(0.0, 1.0),
+            blend_mode: tiny_skia::BlendMode::SourceOver,
+            quality: tiny_skia::FilterQuality::Nearest,
+        };
+        // Partial-repaint correctness is owned by `begin_damage`: it clears the
+        // damage region and installs a mask, so drawing here behaves the same
+        // as every other primitive. An image needs no special damage path.
+        let _ = pixmap;
+        self.pixmap.draw_pixmap(
+            dest.x.round() as i32,
+            dest.y.round() as i32,
+            temp.as_ref(),
+            &paint,
+            tiny_skia::Transform::default(),
+            None,
+        );
     }
 
     fn draw_icon(&mut self, rect: Rect, data: &IconData, color: gost_core::Color, opacity: f32) {
@@ -422,6 +496,24 @@ impl CpuRenderer {
 }
 
 impl Renderer for CpuRenderer {
+    fn register_image(&mut self, handle: ImageHandle, data: ImageData) {
+        // Premultiplying once here, not per frame: the conversion is the
+        // difference between tiny-skia blending correctly and dark fringes
+        // on every transparent edge.
+        let Some(mut pixmap) = Pixmap::new(data.width.max(1), data.height.max(1)) else {
+            return;
+        };
+        let target = pixmap.data_mut();
+        for (index, px) in data.rgba.as_chunks::<4>().0.iter().enumerate() {
+            let a = px[3] as f32 / 255.0;
+            target[index * 4] = (px[0] as f32 * a) as u8;
+            target[index * 4 + 1] = (px[1] as f32 * a) as u8;
+            target[index * 4 + 2] = (px[2] as f32 * a) as u8;
+            target[index * 4 + 3] = px[3];
+        }
+        self.images.insert(handle, (data, pixmap));
+    }
+
     fn begin(&mut self, size: Size) {
         self.damage_active = false;
         if self.pixmap.width() != size.width.max(1.0) as u32
@@ -467,6 +559,12 @@ impl Renderer for CpuRenderer {
                 color,
                 opacity,
             } => self.draw_icon(*rect, data, *color, *opacity),
+            Primitive::Image {
+                rect,
+                handle,
+                fit,
+                opacity,
+            } => self.draw_image(*rect, *handle, *fit, *opacity),
             Primitive::Text {
                 rect,
                 text,

@@ -6,6 +6,7 @@ pub mod color;
 pub mod element;
 pub mod event;
 pub mod geometry;
+pub mod image;
 pub mod key;
 pub mod layout;
 pub mod node;

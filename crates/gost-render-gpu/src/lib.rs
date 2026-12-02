@@ -12,6 +12,8 @@ use gost_core::{Color, Size};
 pub mod parity;
 pub mod surface;
 
+use gost_render::{ImageData, ImageHandle, destination_rect, source_rect};
+
 pub use surface::GpuSurface;
 
 use wgpu::util::DeviceExt;
@@ -378,6 +380,17 @@ struct RectInstance {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct ImageInstance {
+    rect: [f32; 4],
+    uv: [f32; 4],
+    opacity: f32,
+    clip_rect: [f32; 4],
+    clip_radius: f32,
+    _pad: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct TextInstance {
     rect: [f32; 4],
     uv: [f32; 4],
@@ -525,6 +538,72 @@ fn pack_mask(
     cursor.2 = cursor.2.max(height);
     Some(uv)
 }
+
+/// Separate from the glyph atlas on purpose: glyph masks are single-channel,
+/// images are RGBA, and one texture for both would either waste 4x the atlas
+/// on text or force a channel swizzle in the hot shader.
+const IMAGE_ATLAS_SIZE: u32 = 512;
+
+const IMAGE_SHADER: &str = r##"
+struct Globals { screen: vec2<f32>, _pad: vec2<f32> };
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+struct Instance {
+  @location(0) rect: vec4<f32>,
+  @location(1) uv: vec4<f32>,
+  @location(2) opacity: f32,
+  @location(3) clip_rect: vec4<f32>,
+  @location(4) clip_radius: f32,
+};
+struct Out {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) opacity: f32,
+  @location(2) clip_rect: vec4<f32>,
+  @location(3) clip_radius: f32,
+  @location(4) world: vec2<f32>,
+};
+
+fn clip_mask(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
+  if rect.z <= 0.0 || rect.w <= 0.0 { return 0.0; }
+  let half = rect.zw * 0.5;
+  let center = rect.xy + half;
+  let r = min(radius, min(half.x, half.y));
+  let q = abs(p - center) - (half - vec2<f32>(r));
+  let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+  return 1.0 - smoothstep(-1.0, 1.0, d);
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> Out {
+  var corners = array<vec2<f32>, 6>(
+    vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
+    vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0)
+  );
+  let c = corners[vi];
+  let p = inst.rect.xy + c * inst.rect.zw;
+  var out: Out;
+  out.pos = vec4(p.x / globals.screen.x * 2.0 - 1.0, 1.0 - p.y / globals.screen.y * 2.0, 0.0, 1.0);
+  out.uv = mix(inst.uv.xy, inst.uv.zw, c);
+  out.opacity = inst.opacity;
+  out.clip_rect = inst.clip_rect;
+  out.clip_radius = inst.clip_radius;
+  out.world = p;
+  return out;
+}
+
+@fragment
+fn fs(in: Out) -> @location(0) vec4<f32> {
+  let clip_a = clip_mask(in.world, in.clip_rect, in.clip_radius);
+  if clip_a <= 0.001 { return vec4<f32>(0.0); }
+  let texel = textureSample(atlas, samp, in.uv);
+  let a = texel.a * in.opacity * clip_a;
+  if a <= 0.001 { return vec4<f32>(0.0); }
+  return vec4<f32>(texel.rgb, a);
+}
+"##;
 
 const RECT_SHADER: &str = r#"
 struct Globals { screen: vec2<f32>, _pad: vec2<f32> };
@@ -732,6 +811,16 @@ pub struct GpuRenderer {
     atlas_cursor: (u32, u32, u32),
     atlas_dirty: bool,
     atlas_full: bool,
+    image_pipeline: wgpu::RenderPipeline,
+    image_texture: wgpu::Texture,
+    image_bind: wgpu::BindGroup,
+    image_data: Vec<u8>,
+    /// Registered images: handle -> normalized UV of its atlas slot.
+    image_cache: HashMap<ImageHandle, [f32; 4]>,
+    /// Decoded pixels, kept until the handle is re-registered.
+    images_data: HashMap<ImageHandle, ImageData>,
+    image_cursor: (u32, u32, u32),
+    image_dirty: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -882,6 +971,9 @@ impl GpuRenderer {
             bind_group_layouts: &[Some(&globals_layout), Some(&atlas_layout)],
             immediate_size: 0,
         });
+        // Images share the text layout: same globals uniform, same sampler
+        // and atlas bind shape, different texture contents and shader.
+        let image_layout = text_layout.clone();
 
         let rect_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<RectInstance>() as u64,
@@ -1027,6 +1119,76 @@ impl GpuRenderer {
             cache: None,
         });
 
+        let image_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image-atlas"),
+            size: wgpu::Extent3d {
+                width: IMAGE_ATLAS_SIZE,
+                height: IMAGE_ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let image_view = image_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let image_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("image-bind"),
+            layout: &atlas_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&image_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let image_buffers = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ImageInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x4,
+                1 => Float32x4,
+                2 => Float32,
+                3 => Float32x4,
+                4 => Float32
+            ],
+        }];
+        let image_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("image-shader"),
+            source: wgpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
+        });
+        let image_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("image-pipeline"),
+            layout: Some(&image_layout),
+            vertex: wgpu::VertexState {
+                module: &image_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(image_buffers[0].clone())],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &image_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             rect_pipeline,
             text_pipeline,
@@ -1039,7 +1201,53 @@ impl GpuRenderer {
             atlas_cursor: (1, 1, 0),
             atlas_dirty: true,
             atlas_full: false,
+            image_pipeline,
+            image_texture,
+            image_bind,
+            image_data: vec![0; (IMAGE_ATLAS_SIZE * IMAGE_ATLAS_SIZE * 4) as usize],
+            image_cache: HashMap::new(),
+            images_data: HashMap::new(),
+            image_cursor: (0, 0, 0),
+            image_dirty: true,
         }
+    }
+
+    /// UV slot for a registered image, packing its RGBA into the image atlas
+    /// on first use. `None` when the caller never registered the handle or the
+    /// atlas is full: the primitive then paints nothing, which a parity case
+    /// would report as pixels, not as silence.
+    fn image_uv(&mut self, handle: ImageHandle) -> Option<[f32; 4]> {
+        if let Some(uv) = self.image_cache.get(&handle) {
+            return Some(*uv);
+        }
+        let data = self.images_data.get(&handle)?.clone();
+        let (w, h) = (data.width.max(1), data.height.max(1));
+        if self.image_cursor.0 + w > IMAGE_ATLAS_SIZE {
+            self.image_cursor.0 = 0;
+            self.image_cursor.1 += self.image_cursor.2 + 1;
+            self.image_cursor.2 = 0;
+        }
+        if self.image_cursor.1 + h > IMAGE_ATLAS_SIZE || w > IMAGE_ATLAS_SIZE {
+            return None;
+        }
+        for row in 0..h {
+            let src = (row * w * 4) as usize;
+            let dst = (((self.image_cursor.1 + row) * IMAGE_ATLAS_SIZE + self.image_cursor.0) * 4)
+                as usize;
+            let len = (w * 4) as usize;
+            self.image_data[dst..dst + len].copy_from_slice(&data.rgba[src..src + len]);
+        }
+        let uv = [
+            self.image_cursor.0 as f32 / IMAGE_ATLAS_SIZE as f32,
+            self.image_cursor.1 as f32 / IMAGE_ATLAS_SIZE as f32,
+            (self.image_cursor.0 + w) as f32 / IMAGE_ATLAS_SIZE as f32,
+            (self.image_cursor.1 + h) as f32 / IMAGE_ATLAS_SIZE as f32,
+        ];
+        self.image_cursor.0 += w;
+        self.image_cursor.2 = self.image_cursor.2.max(h);
+        self.image_cache.insert(handle, uv);
+        self.image_dirty = true;
+        Some(uv)
     }
 
     fn reset_atlas(&mut self) {
@@ -1099,6 +1307,7 @@ impl GpuRenderer {
     ) {
         let mut rects: Vec<RectInstance> = Vec::new();
         let mut texts: Vec<TextInstance> = Vec::new();
+        let mut images: Vec<ImageInstance> = Vec::new();
         let mut clips: Vec<ClipState> = Vec::new();
         if self.atlas_full {
             self.reset_atlas();
@@ -1288,6 +1497,43 @@ impl GpuRenderer {
                         }
                     }
                 }
+                Primitive::Image {
+                    rect,
+                    handle,
+                    fit,
+                    opacity,
+                } => {
+                    if *opacity > 0.0 {
+                        // Object-fit maths comes from `gost_render::image_fit`,
+                        // shared with the CPU backend: a crop bug owned by one
+                        // backend would otherwise read as a permanent "AA
+                        // difference" between them.
+                        let image_size = self
+                            .images_data
+                            .get(handle)
+                            .map(|data| (data.width, data.height));
+                        if let (Some(size), Some(slot)) = (image_size, self.image_uv(*handle)) {
+                            let dest = destination_rect(size, *rect, *fit);
+                            if dest.width > 0.0 && dest.height > 0.0 {
+                                let (sx, sy, sw, sh) = source_rect(size, *rect, *fit);
+                                // Crop is a sub-rect of the packed slot, in
+                                // normalized atlas space.
+                                let u = |x: f32| slot[0] + x / size.0 as f32 * (slot[2] - slot[0]);
+                                let v = |y: f32| slot[1] + y / size.1 as f32 * (slot[3] - slot[1]);
+                                let uv = [u(sx), v(sy), u(sx + sw), v(sy + sh)];
+                                let (clip_rect, clip_radius) = clip_values(&clips);
+                                images.push(ImageInstance {
+                                    rect: [dest.x, dest.y, dest.width, dest.height],
+                                    uv,
+                                    opacity: *opacity,
+                                    clip_rect,
+                                    clip_radius,
+                                    _pad: [0.0; 3],
+                                });
+                            }
+                        }
+                    }
+                }
                 Primitive::PushClip { rect, radius } => {
                     let mut rect = *rect;
                     let mut clip_radius = radius
@@ -1332,6 +1578,28 @@ impl GpuRenderer {
             );
             self.atlas_dirty = false;
         }
+        if self.image_dirty {
+            context.queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture: &self.image_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &self.image_data,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(IMAGE_ATLAS_SIZE * 4),
+                    rows_per_image: Some(IMAGE_ATLAS_SIZE),
+                },
+                Extent3d {
+                    width: IMAGE_ATLAS_SIZE,
+                    height: IMAGE_ATLAS_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.image_dirty = false;
+        }
         let globals = Globals {
             screen: [size.width.max(1.0), size.height.max(1.0)],
             _pad: [0.0; 2],
@@ -1359,6 +1627,16 @@ impl GpuRenderer {
                 })
         });
 
+        let image_buffer = (!images.is_empty()).then(|| {
+            context
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("image-instances"),
+                    contents: bytemuck::cast_slice(&images),
+                    usage: BufferUsages::VERTEX,
+                })
+        });
+
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("gost-gpu-frame"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -1382,6 +1660,13 @@ impl GpuRenderer {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..6, 0..rects.len() as u32);
         }
+        if let Some(buffer) = &image_buffer {
+            pass.set_pipeline(&self.image_pipeline);
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_bind_group(1, &self.image_bind, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..6, 0..images.len() as u32);
+        }
         if let Some(buffer) = &text_buffer {
             pass.set_pipeline(&self.text_pipeline);
             pass.set_bind_group(0, &self.globals_bind, &[]);
@@ -1398,6 +1683,22 @@ pub fn render_scene_headless(
     scene: &Scene,
     size: Size,
     fonts: &FontRegistry,
+) -> Result<Vec<u8>, GpuError> {
+    render_scene_headless_with(context, scene, size, fonts, &[])
+}
+
+/// Headless render with image pixels attached.
+///
+/// The runtime hands every referenced handle to the backend before drawing
+/// (`UiRuntime::provide_images`); a headless caller does the same here. Kept
+/// as a separate entry point so the existing corpus call sites stay readable
+/// and image-less scenes pay nothing.
+pub fn render_scene_headless_with(
+    context: &GpuContext,
+    scene: &Scene,
+    size: Size,
+    fonts: &FontRegistry,
+    images: &[(ImageHandle, ImageData)],
 ) -> Result<Vec<u8>, GpuError> {
     let width = size.width.max(1.0) as u32;
     let height = size.height.max(1.0) as u32;
@@ -1422,6 +1723,12 @@ pub fn render_scene_headless(
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mut renderer = GpuRenderer::new(context, format);
+    // Pixels before the pass: the draw loop looks handles up in this cache.
+    // A headless caller passes them explicitly, exactly like the runtime's
+    // `provide_images` does for a windowed frame.
+    for (handle, data) in images {
+        gost_render::Renderer::register_image(&mut renderer, *handle, data.clone());
+    }
     let mut encoder = context
         .device
         .create_command_encoder(&CommandEncoderDescriptor {
@@ -1599,4 +1906,21 @@ fn paint_stops(paint: &Paint) -> (Color, Color, Color, [f32; 4], [f32; 4]) {
 /// decision flipped (ADR-028, "поправка").
 fn to_shader(color: Color) -> [f32; 4] {
     color.to_f32()
+}
+
+impl gost_render::Renderer for GpuRenderer {
+    fn begin(&mut self, _size: Size) {
+        // The GPU renderer is driven through `render`, which owns the encoder
+        // and the target; `begin`/`draw`/`end` exist for the shared trait and
+        // are a no-op here by design, not by omission.
+    }
+
+    fn draw(&mut self, _primitive: &Primitive) {}
+
+    fn end(&mut self) {}
+
+    fn register_image(&mut self, handle: ImageHandle, data: ImageData) {
+        self.images_data.insert(handle, data);
+        self.image_cache.remove(&handle);
+    }
 }

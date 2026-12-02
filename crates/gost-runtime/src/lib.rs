@@ -5,7 +5,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accessibility;
 pub mod input;
+
+pub use accessibility::AccessibilityNode;
 pub mod scroll_inertia;
 pub mod state;
 
@@ -98,6 +101,9 @@ pub struct UiRuntime {
     /// cheaply (a scroll step, moved geometry) and damage must be recomputed
     /// in full.
     damage_full: bool,
+    /// Registered image pixels, owned by the runtime and handed to whichever
+    /// backend draws a scene that references them.
+    images: std::collections::HashMap<gost_core::image::ImageHandle, gost_render::ImageData>,
     /// The scrollable node currently carrying momentum, its velocity and the
     /// pixel bounds it must stop at. One at a time, by design: two spinning
     /// scrollers under one pointer is not a state the input model has.
@@ -148,6 +154,7 @@ impl UiRuntime {
             scene_focus: None,
             damage_full: false,
             momentum: None,
+            images: std::collections::HashMap::new(),
             scope_return: Vec::new(),
             inputs: Vec::new(),
             hovered: Vec::new(),
@@ -931,6 +938,7 @@ impl UiRuntime {
         // damage are still skipped, which is the part that actually removes
         // work rather than hiding it.
         if damage_is_most_of_screen && large_target {
+            Self::provide_images(&self.images, scene, &mut self.renderer);
             self.renderer.begin(physical);
             let painted = draw_scene(&mut self.renderer, scene, None);
             self.renderer.end();
@@ -943,6 +951,7 @@ impl UiRuntime {
             Damage::Rect(_) => Some(clip_rect),
             Damage::Full | Damage::None => None,
         };
+        Self::provide_images(&self.images, scene, &mut self.renderer);
         if cull.is_some() {
             self.renderer.begin_damage(physical, clip_rect);
         } else {
@@ -1094,6 +1103,46 @@ impl UiRuntime {
         }
     }
 
+    /// Registers (or replaces) the pixels for a handle.
+    ///
+    /// The runtime owns the data so a scene never carries buffers: widgets
+    /// name a handle, and every backend is handed the bytes explicitly. A
+    /// replaced handle invalidates backends on their next draw, which is why
+    /// this is an explicit call and not a side effect of `prepare`.
+    pub fn register_image(
+        &mut self,
+        handle: gost_core::image::ImageHandle,
+        data: gost_render::ImageData,
+    ) {
+        self.images.insert(handle, data);
+    }
+
+    /// Pixels for a handle, if the app registered them.
+    #[must_use]
+    pub fn image(&self, handle: gost_core::image::ImageHandle) -> Option<&gost_render::ImageData> {
+        self.images.get(&handle)
+    }
+
+    /// Hands every handle the scene references to a backend. Called by the
+    /// painting paths; separate so a test harness can use the same contract.
+    fn provide_images(
+        images: &std::collections::HashMap<gost_core::image::ImageHandle, gost_render::ImageData>,
+        scene: &gost_render::Scene,
+        renderer: &mut impl gost_render::Renderer,
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        for primitive in &scene.primitives {
+            if let gost_render::Primitive::Image { handle, .. } = primitive {
+                if !seen.insert(*handle) {
+                    continue;
+                }
+                if let Some(data) = images.get(handle) {
+                    renderer.register_image(*handle, data.clone());
+                }
+            }
+        }
+    }
+
     pub fn fonts(&self) -> &FontRegistry {
         self.fonts.as_ref()
     }
@@ -1151,20 +1200,7 @@ impl UiRuntime {
             if index > 0 {
                 out.push(',');
             }
-            out.push_str(&format!(
-                "{{\"id\":{},\"role\":\"{}\",\"label\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"focusable\":{},\"focused\":{},\"disabled\":{},\"selected\":{}}}",
-                node.id,
-                format!("{:?}", node.role).to_lowercase(),
-                json_escape(&node.label),
-                node.rect.x,
-                node.rect.y,
-                node.rect.width,
-                node.rect.height,
-                node.focusable,
-                node.focused,
-                node.disabled,
-                node.selected
-            ));
+            out.push_str(&node.json());
         }
         out.push_str("]}");
         out
@@ -1949,33 +1985,4 @@ fn draw_scene(renderer: &mut CpuRenderer, scene: &Scene, clip: Option<gost_core:
         painted += 1;
     }
     painted
-}
-
-#[derive(Clone, Debug)]
-pub struct AccessibilityNode {
-    pub id: usize,
-    pub role: gost_core::Role,
-    pub label: String,
-    pub rect: gost_core::Rect,
-    pub focusable: bool,
-    pub focused: bool,
-    pub disabled: bool,
-    pub selected: bool,
-    pub clickable: bool,
-}
-
-fn json_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if ch.is_control() => out.push(' '),
-            ch => out.push(ch),
-        }
-    }
-    out
 }

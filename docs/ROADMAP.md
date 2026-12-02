@@ -37,8 +37,9 @@ GPU-примитивы начинаются уже в P0; P2 — доведен�
       есть все (Tabs в alpha.17: TabList/Tab/TabPanel, один таб-стоп);
 - [x] тема light/dark, токены;
 - [x] клавиатурный фокус и Tab-порядок (A4: один таб-стоп на контрол, ADR-021);
-- [ ] GPU: linear/radial gradients ✓, box-shadow ✓, image/object-fit ✗,
-      translate/scale ✗.
+- [~] GPU: linear/radial gradients ✓, box-shadow ✓, image/object-fit ✓
+      (alpha.20, паритет побитовый), translate/scale ✗ — отложен в фазу 4
+      плана-до-беты вместе с `Scene::cpu_only()`.
 
 **Приёмка:** snapshot-тесты есть; «интерактивный демо на GPU (60 FPS)» **не
 измерялся** — в этом окружении доступен только llvmpipe, и FPS на нём ничего не

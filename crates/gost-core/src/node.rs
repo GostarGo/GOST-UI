@@ -106,6 +106,8 @@ pub struct UiNode {
     pub style: Style,
     pub text: Option<TextContent>,
     pub icon: Option<IconData>,
+    /// Registered image for this node; `None` paints nothing.
+    pub image: Option<(crate::image::ImageHandle, crate::image::ObjectFit)>,
     pub aria_label: Option<String>,
     pub rect: Rect,
     /// Paint-time offset for this node's descendants; see `Element::scroll`.
@@ -271,6 +273,7 @@ impl UiTree {
             text,
             icon,
             aria_label,
+            image,
             scroll,
             children,
             on_click,
@@ -305,6 +308,7 @@ impl UiTree {
                 text,
                 icon,
                 aria_label,
+                image,
                 rect: Rect::ZERO,
                 scroll,
                 scroll_override: None,
@@ -341,6 +345,7 @@ impl UiTree {
                 text,
                 icon,
                 aria_label,
+                image,
                 rect: Rect::ZERO,
                 scroll,
                 scroll_override: None,
@@ -423,6 +428,7 @@ impl UiTree {
             text,
             icon,
             aria_label,
+            image,
             scroll,
             children,
             on_click,
@@ -510,6 +516,9 @@ impl UiTree {
         }
         if node.icon != icon {
             node.icon = icon;
+        }
+        if node.image != image {
+            node.image = image;
         }
         if scroll_changed {
             // A runtime-owned override (the user's wheel/fling position) beats

@@ -3,12 +3,36 @@
 #![forbid(unsafe_code)]
 
 use gost_core::Color;
+pub use gost_core::image::{ImageHandle, ObjectFit};
+
+pub mod image_fit;
 use gost_core::geometry::{Corners, Rect, Size};
 use gost_core::node::UiTree;
 use gost_core::paint::{Border, Paint, Shadow};
 use gost_core::path::IconData;
 use gost_core::style::TextStyle;
 use gost_core::theme::Theme;
+pub use image_fit::{destination_rect, source_rect};
+
+/// Prepared image pixels plus their intrinsic size.
+///
+/// Registered once (`UiRuntime::register_image`) and referenced by handle, so
+/// a scene stays cheap to clone and a damaged row does not re-upload pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageData {
+    pub width: u32,
+    pub height: u32,
+    /// Row-major RGBA8, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+impl ImageData {
+    /// Bytes per row, for the wgpu upload in the GPU backend.
+    #[must_use]
+    pub fn row_stride(&self) -> u32 {
+        self.width * 4
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {
@@ -40,6 +64,13 @@ pub enum Primitive {
         rect: Rect,
         data: IconData,
         color: Color,
+        opacity: f32,
+    },
+    /// A registered image drawn into `rect` under `fit`.
+    Image {
+        rect: Rect,
+        handle: ImageHandle,
+        fit: ObjectFit,
         opacity: f32,
     },
     PushClip {
@@ -107,6 +138,7 @@ impl Primitive {
             Primitive::Stroke { rect, border, .. } => Some(expand(*rect, border.width * 0.5)),
             Primitive::Text { rect, .. } => Some(*rect),
             Primitive::Icon { rect, .. } => Some(*rect),
+            Primitive::Image { rect, .. } => Some(*rect),
             Primitive::PushClip { .. } | Primitive::PopClip => None,
         }
     }
@@ -542,6 +574,17 @@ impl Scene {
                     color: *color,
                     opacity: *opacity,
                 },
+                Primitive::Image {
+                    rect: r,
+                    handle,
+                    fit,
+                    opacity,
+                } => Primitive::Image {
+                    rect: rect(*r),
+                    handle: *handle,
+                    fit: *fit,
+                    opacity: *opacity,
+                },
                 Primitive::Text {
                     rect: r,
                     text,
@@ -649,6 +692,13 @@ pub trait Renderer {
     fn begin(&mut self, size: Size);
     fn draw(&mut self, primitive: &Primitive);
     fn end(&mut self);
+
+    /// Supplies pixels for a handle the scene references. Called before
+    /// `draw` for every handle the backend has not seen: storage belongs to
+    /// the caller, so a scene stays cheap to clone. A backend that cannot
+    /// draw images ignores it and paints nothing — which is what a CPU
+    /// fallback wants.
+    fn register_image(&mut self, _handle: ImageHandle, _data: ImageData) {}
 }
 
 /// Converts a laid-out tree into a flat display list.
@@ -761,6 +811,15 @@ fn walk(
             rect,
             data: icon.clone(),
             color,
+            opacity,
+        });
+    }
+
+    if let Some((handle, fit)) = node.image {
+        scene.push(Primitive::Image {
+            rect,
+            handle,
+            fit,
             opacity,
         });
     }

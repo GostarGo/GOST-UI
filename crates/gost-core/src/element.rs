@@ -81,6 +81,8 @@ pub struct Element {
     pub style: Style,
     pub text: Option<TextContent>,
     pub icon: Option<IconData>,
+    /// Registered image drawn into this node's box; see `Element::image`.
+    pub image: Option<(crate::image::ImageHandle, crate::image::ObjectFit)>,
     pub aria_label: Option<String>,
     /// Paint-time translation applied to this node's descendants.
     ///
@@ -147,6 +149,7 @@ impl Element {
             style: Style::default(),
             text: None,
             icon: None,
+            image: None,
             aria_label: None,
             scroll: Point::ZERO,
             children: Vec::new(),
@@ -199,6 +202,20 @@ impl Element {
 
     pub fn icon(mut self, icon: IconData) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Draws a registered image into this node's box under `fit`.
+    ///
+    /// The handle is registered once (`UiRuntime::register_image`); the element
+    /// stores the handle, not the pixels, so a re-described screen does not
+    /// clone image data.
+    pub fn image(
+        mut self,
+        handle: crate::image::ImageHandle,
+        fit: crate::image::ObjectFit,
+    ) -> Self {
+        self.image = Some((handle, fit));
         self
     }
 
