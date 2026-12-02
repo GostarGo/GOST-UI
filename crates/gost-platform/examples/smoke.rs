@@ -42,6 +42,11 @@ fn number(name: &str, default: usize) -> usize {
 #[derive(Default)]
 struct Status {
     frames: usize,
+    /// Wall-clock seconds since the loop started. `GOST_SMOKE_TIMEOUT` is a
+    /// duration, so it must be compared against a duration — comparing it
+    /// against a frame count made the click requirement degrade into "run a
+    /// few more frames".
+    elapsed: f32,
     clicks: usize,
     error: Option<String>,
     done: bool,
@@ -138,16 +143,23 @@ impl PlatformApp for Smoke {
         !status.done && status.error.is_none()
     }
 
-    fn on_animation_tick(&mut self, _elapsed: Duration) -> bool {
+    fn on_animation_tick(&mut self, elapsed: Duration) -> bool {
         let mut status = self.status.borrow_mut();
         if status.error.is_some() {
             status.done = true;
             return false;
         }
         status.frames += 1;
+        status.elapsed += elapsed.as_secs_f32();
         let finished = match (self.config.require_click, status.clicks) {
             // A required click never arrives: fail instead of hanging.
-            (true, 0) => status.frames >= self.config.timeout,
+            //
+            // Compared against the frame budget, not the wall-clock timeout:
+            // `status.frames` is a frame COUNT, so `frames >= timeout` was
+            // reached within seconds and the requirement degraded into
+            // "run a bit longer". Measured: `GOST_SMOKE_CLICK=1` with no
+            // click at all printed `smoke: ok`.
+            (true, 0) => status.elapsed >= self.config.timeout as f32,
             _ => status.frames >= self.config.frames_target,
         };
         status.done = finished;
@@ -170,26 +182,28 @@ impl PlatformApp for Smoke {
     }
 }
 
-fn report(error: Option<String>) -> ! {
-    match error {
-        Some(error) => {
-            eprintln!("smoke: FAILED: {error}");
-            std::process::exit(1);
-        }
-        None => {
-            println!("smoke: ok");
-            std::process::exit(0);
-        }
+fn report(error: Option<String>, require_click: bool, clicks: usize) -> ! {
+    if let Some(error) = error {
+        eprintln!("smoke: FAILED: {error}");
+        std::process::exit(1);
     }
+    // A required click that never arrived is a failure, not a quiet success:
+    // the whole point of `GOST_SMOKE_CLICK=1` is to prove the X11 helper's
+    // click reached the runtime, and "it did not" must be red.
+    if require_click && clicks == 0 {
+        eprintln!("smoke: FAILED: no click reached the runtime");
+        std::process::exit(1);
+    }
+    println!("smoke: ok");
+    std::process::exit(0);
 }
 
 fn main() {
     let config = Config::from_env();
     #[cfg(not(feature = "gpu"))]
     if config.require_gpu {
-        report(Some(
-            "GOST_SMOKE_GPU=1 but gost-platform was built without `gpu`".into(),
-        ));
+        eprintln!("smoke: FAILED: GOST_SMOKE_GPU=1 but gost-platform was built without `gpu`");
+        std::process::exit(1);
     }
     let app = Smoke {
         status: Rc::new(RefCell::new(Status::default())),
@@ -214,5 +228,6 @@ fn main() {
         Ok(()) => status.borrow().error.clone(),
         Err(error) => Some(format!("window loop failed: {error}")),
     };
-    report(error);
+    let clicks = status.borrow().clicks;
+    report(error, config.require_click, clicks);
 }

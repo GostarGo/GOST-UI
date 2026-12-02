@@ -16,16 +16,19 @@ echo "x11-click: DISPLAY=$DISPLAY"
 
 # Needs a click, so it stays alive until the click lands or the frame budget
 # (GOST_SMOKE_TIMEOUT) runs out and the smoke fails with a non-zero exit.
+#
+# The environment MUST go on the run, not on the build: this block used to be
+# one continued command with `VAR=... \` newline `cargo build ...` newline
+# `./smoke &`, so GOST_SMOKE_CLICK=1 was handed to cargo and the smoke never
+# saw it. The click-requirement silently did not apply, and the script could
+# only fail for other reasons - which is exactly what CI kept showing.
+"$CARGO" build --release -p gost-platform --features "$FEATURES" --example smoke
 GOST_SMOKE_CLICK=1 GOST_SMOKE_FRAMES=2000 GOST_SMOKE_TIMEOUT=400 \
-  # Build first, untimed: this job used to wait 20 seconds for a window while
-  # a cold release build was still running, and reported "no window appeared"
-  # - a real failure message for a non-failure. The window wait below is for
-  # the app starting, not for rustc.
-  "$CARGO" build --release -p gost-platform --features "$FEATURES" --example smoke
   ./target/release/examples/smoke &
 APP_PID=$!
 trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
 
+echo "x11-click: app started (pid $APP_PID), waiting for its window"
 WIN=""
 for _ in $(seq 1 240); do
   WIN="$(xdotool search --name '^GOST UI$' 2>/dev/null | head -1 || true)"

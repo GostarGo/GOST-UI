@@ -146,6 +146,23 @@ jobs:
               exit 1
             fi
           fi
+          # xdotool windowactivate asks the WM through _NET_ACTIVE_WINDOW; the
+          # click script falls back to windowfocus, but starting a WM makes the
+          # real activation path exercised too. fluxbox is small and present in
+          # the ubuntu image's apt index.
+          sudo apt-get install -y --no-install-recommends fluxbox >/dev/null 2>&1 || true
+          if command -v fluxbox >/dev/null 2>&1; then
+            DISPLAY=:99 fluxbox >/tmp/wm.log 2>&1 &
+            wm_pid=$!
+            trap 'kill "$wm_pid" 2>/dev/null || true; kill "$xvfb_pid" 2>/dev/null || true' EXIT
+            for _ in $(seq 1 20); do
+              xdotool search --display :99 --class Fluxbox >/dev/null 2>&1 && break
+              sleep 0.25
+            done
+            echo "x11-click: window manager started"
+          else
+            echo "x11-click: no window manager; the script falls back to windowfocus"
+          fi
           DISPLAY=:99 dbus-run-session -- bash -c './scripts/ci/x11-click.sh 2>&1 | tee target/x11-click.log; exit ${PIPESTATUS[0]}'
 
       - name: Dump X server log on failure
