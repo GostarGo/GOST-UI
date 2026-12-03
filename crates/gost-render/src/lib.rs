@@ -138,19 +138,52 @@ impl Scene {
     /// runtime for decorations it adds on behalf of a node (the focus ring),
     /// so those pixels are tracked by the same damage mechanism as the rest.
     pub fn push_for_node(&mut self, primitive: Primitive, id: gost_core::NodeId) {
-        let start = self.primitives.len();
-        self.primitives.push(primitive);
-        // `clip: None` on purpose: the runtime adds this decoration after the
-        // tree walk and cannot recover which viewport the node was painted in.
-        // A focus ring is therefore always damaged in full, never clipped —
-        // conservative in the safe direction (too much repaint, never a stale
-        // pixel).
-        self.node_ranges.push(NodeRange {
-            id,
-            start,
-            end: self.primitives.len(),
-            clip: None,
-        });
+        // Insert INSIDE the node's own slice, not at the end of the list.
+        //
+        // The old form appended, which put a focus ring above every later
+        // sibling, above overlapping content and above dialogs: a decoration
+        // of one node must paint in that node's z-position. Insertion inside
+        // the slice keeps the display list ordered by tree position, which is
+        // what the painter relies on.
+        //
+        // `clip: None` on purpose: the runtime adds this after the tree walk
+        // and cannot recover which viewport the node was painted in, so damage
+        // is conservative in the safe direction (too much repaint, never a
+        // stale pixel).
+        let at = self
+            .node_ranges
+            .iter()
+            .rposition(|range| range.id == id)
+            .map(|index| self.node_ranges[index].end)
+            .unwrap_or(self.primitives.len());
+        self.primitives.insert(at, primitive);
+        // Every slice that started at or after the insertion point shifts by
+        // one: the ranges are the only record of which primitives belong to
+        // which node, so a stale index here would mis-attribute damage.
+        for range in &mut self.node_ranges {
+            if range.start >= at {
+                range.start += 1;
+            }
+            if range.end >= at {
+                range.end += 1;
+            }
+        }
+        if self.node_ranges.iter().any(|range| range.id == id) {
+            // The shift above already extended this node's slice: its `end`
+            // was exactly `at`, so `end >= at` moved it past the decoration.
+            // Adding another +1 here double-counted and pushed the range one
+            // primitive past its own slice (caught by the out-of-bounds panic
+            // in the focus-ring tests).
+        } else {
+            // A node that painted nothing (a focusable empty box) has no range
+            // to extend; give it one so damage can still attribute the ring.
+            self.node_ranges.push(NodeRange {
+                id,
+                start: at,
+                end: at + 1,
+                clip: None,
+            });
+        }
     }
 
     /// Appends a primitive attributed to `id` with an explicit clip region.

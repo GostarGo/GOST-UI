@@ -827,14 +827,30 @@ impl UiRuntime {
                 rect.width + 6.0,
                 rect.height + 6.0,
             );
+            // The ring follows the shape it surrounds. A fixed 7.0 was baked
+            // in, so a square button got a rounded ring and a pill-shaped one
+            // got a visibly wrong outline. Growing the radius by the ring's
+            // own offset keeps the outer edge concentric with the node's
+            // corner instead of pinching it.
             self.scene.push_for_node(
                 gost_render::Primitive::Stroke {
                     rect: ring,
-                    radius: gost_core::Corners {
-                        top_left: 7.0,
-                        top_right: 7.0,
-                        bottom_right: 7.0,
-                        bottom_left: 7.0,
+                    radius: {
+                        // The node's OWN radius, always. A zero radius is a
+                        // square node, not a missing value: treating it as
+                        // "unset" made a square button grow a rounded ring,
+                        // which the test caught before it shipped.
+                        let source = self
+                            .tree
+                            .get(id)
+                            .map(|node| node.style.radius)
+                            .unwrap_or_default();
+                        gost_core::Corners {
+                            top_left: source.top_left + 3.0,
+                            top_right: source.top_right + 3.0,
+                            bottom_right: source.bottom_right + 3.0,
+                            bottom_left: source.bottom_left + 3.0,
+                        }
                     },
                     border: gost_core::paint::Border::new(2.0, self.theme.colors.accent),
                     opacity: 1.0,

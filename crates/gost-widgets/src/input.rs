@@ -456,7 +456,12 @@ impl Widget for Segmented {
             .height(36.0)
             .padding(EdgeInsets::all(3.0))
             .gap(2.0)
-            .radius(9.0)
+            // Radii come from the theme, not from numbers chosen here: a skin
+            // that softens or squares its corners must reach this control too.
+            // The inner segment is the outer radius minus the 3 px padding,
+            // which is what keeps the two arcs concentric instead of visibly
+            // mismatched at the corners.
+            .radius(theme.radii.sm)
             .background(theme.colors.inset)
             .on_key_down({
                 let this = self.clone();
@@ -494,7 +499,7 @@ impl Widget for Segmented {
                 .grow(1.0)
                 .min_width(0.0)
                 .height(30.0)
-                .radius(7.0)
+                .radius((theme.radii.sm - 3.0).max(0.0))
                 .role(Role::Radio)
                 .align(Align::Center)
                 .justify(Justify::Center)
