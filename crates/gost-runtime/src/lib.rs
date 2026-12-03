@@ -104,6 +104,12 @@ pub struct UiRuntime {
     /// Registered image pixels, owned by the runtime and handed to whichever
     /// backend draws a scene that references them.
     images: std::collections::HashMap<gost_core::image::ImageHandle, gost_render::ImageData>,
+    /// Pointers to pixels the description generated, keyed by handle. Used to
+    /// skip re-registering an unchanged matrix on every rebuild.
+    generated_pixels: std::collections::HashMap<
+        gost_core::image::ImageHandle,
+        std::rc::Rc<gost_core::image::ImageData>,
+    >,
     /// The scrollable node currently carrying momentum, its velocity and the
     /// pixel bounds it must stop at. One at a time, by design: two spinning
     /// scrollers under one pointer is not a state the input model has.
@@ -155,6 +161,7 @@ impl UiRuntime {
             damage_full: false,
             momentum: None,
             images: std::collections::HashMap::new(),
+            generated_pixels: std::collections::HashMap::new(),
             scope_return: Vec::new(),
             inputs: Vec::new(),
             hovered: Vec::new(),
@@ -891,6 +898,9 @@ impl UiRuntime {
 
     /// Paints the current scene with the CPU renderer.
     pub fn paint_cpu(&mut self) -> Result<(), RuntimeError> {
+        // Before the scene borrow: a widget-generated image (a QR matrix) has
+        // to exist in `images` by the time the backends are handed pixels.
+        self.collect_generated_images();
         let damage = self.pending_damage;
         if damage == Damage::None {
             // Nothing was handed to the renderer, and the stats must say so:
@@ -1121,6 +1131,36 @@ impl UiRuntime {
     #[must_use]
     pub fn image(&self, handle: gost_core::image::ImageHandle) -> Option<&gost_render::ImageData> {
         self.images.get(&handle)
+    }
+
+    /// Registers pixels that the description generated itself
+    /// (`Element::generated_image`: a QR matrix, a heat map). Collected before
+    /// painting, so an app never tracks handles for images it did not load.
+    ///
+    /// Only new or changed pixels are touched: comparing by pointer first is
+    /// enough because a rebuild passes a fresh `Rc` only when the widget
+    /// re-rasterized.
+    fn collect_generated_images(&mut self) {
+        for id in self.tree.iter().map(|node| node.id).collect::<Vec<_>>() {
+            let Some(node) = self.tree.get(id) else {
+                continue;
+            };
+            let Some((handle, _)) = node.image else {
+                continue;
+            };
+            let Some(pixels) = &node.image_pixels else {
+                continue;
+            };
+            let known = self
+                .generated_pixels
+                .get(&handle)
+                .is_some_and(|existing| std::rc::Rc::ptr_eq(existing, pixels));
+            if !known {
+                self.generated_pixels
+                    .insert(handle, std::rc::Rc::clone(pixels));
+                self.images.insert(handle, pixels.as_ref().clone());
+            }
+        }
     }
 
     /// Hands every handle the scene references to a backend. Called by the

@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "accessibility")]
@@ -99,6 +99,23 @@ fn window_backend(window: &Window) -> String {
     .to_owned()
 }
 
+/// Spawns the portal dialog on a worker thread and parks the result in
+/// `slot`. Returns immediately — the event loop is never blocked.
+#[cfg(feature = "file-dialog")]
+fn spawn_file_dialog(slot: Arc<Mutex<Option<Option<std::path::PathBuf>>>>, filter: Vec<String>) {
+    std::thread::spawn(move || {
+        let mut dialog = rfd::FileDialog::new();
+        let refs: Vec<&str> = filter.iter().map(String::as_str).collect();
+        if !refs.is_empty() {
+            dialog = dialog.add_filter("Supported", &refs);
+        }
+        let picked = dialog.pick_file();
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(picked);
+        }
+    });
+}
+
 pub trait PlatformApp {
     fn theme(&self) -> Theme;
     fn view(&self, theme: &Theme, size: Size) -> Element;
@@ -127,6 +144,40 @@ pub trait PlatformApp {
     fn on_scroll(&mut self, _delta: f32) -> bool {
         false
     }
+
+    /// Opens a native "open file" dialog WITHOUT blocking the UI thread.
+    ///
+    /// Returns immediately: the dialog runs on its own thread (the desktop
+    /// portal is an async protocol; rfd wraps it in a blocking call, so it
+    /// must not run on the event loop). When the user picks a file the result
+    /// is delivered to [`PlatformApp::on_file_picked`] on the UI thread via the
+    /// runtime's wake-up queue, exactly like a `State` write from a background
+    /// task, so the next frame reflects it without polling.
+    ///
+    /// A cancelled dialog reports `None`: "the user changed their mind" is a
+    /// result, not an error, and the app must be able to react to it.
+    ///
+    /// Only available with the `file-dialog` feature; without it this is a
+    /// no-op that logs why, so a caller never has to `cfg` around it.
+    fn open_file(&mut self, _filter: &[&str]) {
+        #[cfg(not(feature = "file-dialog"))]
+        eprintln!("open_file: built without the `file-dialog` feature; nothing opened");
+    }
+
+    /// Polled by the event loop once per frame: return the filter list when
+    /// the app wants a dialog opened. The trait method cannot reach the
+    /// handler's result slot by itself, so the request travels back through
+    /// this hook instead of a global. The result arrives in
+    /// [`PlatformApp::on_file_picked`].
+    fn take_file_request(&mut self) -> Option<Vec<String>> {
+        None
+    }
+
+    /// The result of [`PlatformApp::open_file`], on the UI thread.
+    ///
+    /// `None` means the dialog was cancelled. Called at most once per
+    /// `open_file` call.
+    fn on_file_picked(&mut self, _path: Option<std::path::PathBuf>) {}
 
     /// Logical safe-area insets (top, right, bottom, left).
     fn set_safe_insets(&mut self, _top: f32, _right: f32, _bottom: f32, _left: f32) {}
@@ -339,6 +390,15 @@ struct Handler<A: PlatformApp> {
     /// — without them Ctrl+A and "a" are indistinguishable to a widget.
     modifiers: Modifiers,
     next_tick: Instant,
+    /// Result of a file dialog, written by the dialog thread and read on the
+    /// UI thread. A slot rather than a channel: the dialog produces exactly
+    /// one value, and a channel that can never be full is a mutex with extra
+    /// steps.
+    pending_file: Arc<Mutex<Option<Option<std::path::PathBuf>>>>,
+    /// A dialog is open. The event loop waits on `ControlFlow::WaitUntil`, and
+    /// a result written by another thread does NOT wake it — without this flag
+    /// the picked file could sit in the slot until the user moved the mouse.
+    dialog_open: bool,
     last_tick: Instant,
     next_frame: Instant,
     last_frame: Instant,
@@ -445,6 +505,8 @@ impl<A: PlatformApp> Handler<A> {
             cursor: (0.0, 0.0),
             modifiers: Modifiers::none(),
             next_tick: Instant::now() + Duration::from_secs(1),
+            pending_file: Arc::new(Mutex::new(None)),
+            dialog_open: false,
             last_tick: Instant::now(),
             next_frame: Instant::now() + Duration::from_millis(16),
             last_frame: Instant::now(),
@@ -1054,6 +1116,32 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
             event_loop.exit();
             return;
         }
+        // A file dialog finished on its own thread: hand the result to the app
+        // on the UI thread and repaint, so the app does not have to poll.
+        if let Some(filters) = self.app.take_file_request() {
+            self.dialog_open = true;
+            #[cfg(feature = "file-dialog")]
+            spawn_file_dialog(Arc::clone(&self.pending_file), filters);
+            #[cfg(not(feature = "file-dialog"))]
+            {
+                let _ = filters;
+                eprintln!("open_file: built without the `file-dialog` feature");
+            }
+        }
+        let picked = self
+            .pending_file
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(path) = picked {
+            self.dialog_open = false;
+            self.app.on_file_picked(path);
+            self.render();
+        }
+        if self.app.should_exit() {
+            event_loop.exit();
+            return;
+        }
         // A state written by a timer or a background completion has to reach
         // the screen even when the app implements none of the animation
         // callbacks; this is what makes `State` work without polling.
@@ -1099,6 +1187,9 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
                 self.update();
             }
             deadline = deadline.min(self.next_tick);
+        }
+        if self.dialog_open {
+            deadline = deadline.min(now + std::time::Duration::from_millis(33));
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
     }

@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use gost_core::Color;
-pub use gost_core::image::{ImageHandle, ObjectFit};
+pub use gost_core::image::{ImageData, ImageHandle, ObjectFit};
 
 pub mod image_fit;
 use gost_core::geometry::{Corners, Rect, Size};
@@ -13,26 +13,6 @@ use gost_core::path::IconData;
 use gost_core::style::TextStyle;
 use gost_core::theme::Theme;
 pub use image_fit::{destination_rect, source_rect};
-
-/// Prepared image pixels plus their intrinsic size.
-///
-/// Registered once (`UiRuntime::register_image`) and referenced by handle, so
-/// a scene stays cheap to clone and a damaged row does not re-upload pixels.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ImageData {
-    pub width: u32,
-    pub height: u32,
-    /// Row-major RGBA8, `width * height * 4` bytes.
-    pub rgba: Vec<u8>,
-}
-
-impl ImageData {
-    /// Bytes per row, for the wgpu upload in the GPU backend.
-    #[must_use]
-    pub fn row_stride(&self) -> u32 {
-        self.width * 4
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {

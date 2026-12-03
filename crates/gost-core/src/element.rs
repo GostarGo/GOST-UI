@@ -83,6 +83,10 @@ pub struct Element {
     pub icon: Option<IconData>,
     /// Registered image drawn into this node's box; see `Element::image`.
     pub image: Option<(crate::image::ImageHandle, crate::image::ObjectFit)>,
+    /// Pixels for a description-generated image (a QR matrix, a heat map).
+    /// The runtime registers them before painting, so the app never has to
+    /// track handles for images it did not load from disk.
+    pub image_pixels: Option<std::rc::Rc<crate::image::ImageData>>,
     pub aria_label: Option<String>,
     /// Paint-time translation applied to this node's descendants.
     ///
@@ -150,6 +154,7 @@ impl Element {
             text: None,
             icon: None,
             image: None,
+            image_pixels: None,
             aria_label: None,
             scroll: Point::ZERO,
             children: Vec::new(),
@@ -216,6 +221,19 @@ impl Element {
         fit: crate::image::ObjectFit,
     ) -> Self {
         self.image = Some((handle, fit));
+        self
+    }
+
+    /// Same as [`Element::image`], but the element also carries the pixels.
+    /// Use it for images a widget generates itself.
+    pub fn generated_image(
+        mut self,
+        handle: crate::image::ImageHandle,
+        fit: crate::image::ObjectFit,
+        pixels: crate::image::ImageData,
+    ) -> Self {
+        self.image = Some((handle, fit));
+        self.image_pixels = Some(std::rc::Rc::new(pixels));
         self
     }
 

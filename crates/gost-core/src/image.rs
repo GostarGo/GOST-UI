@@ -24,3 +24,23 @@ pub enum ObjectFit {
     /// Stretch to the box exactly, ignoring the aspect ratio.
     Fill,
 }
+
+/// Prepared image pixels plus their intrinsic size.
+///
+/// Lives in `gost-core`, not in the renderer: it is plain data, and putting it
+/// here lets `gost-widgets` build matrices without depending on a backend.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageData {
+    pub width: u32,
+    pub height: u32,
+    /// Row-major RGBA8, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+impl ImageData {
+    /// Bytes per row, for the wgpu upload in the GPU backend.
+    #[must_use]
+    pub fn row_stride(&self) -> u32 {
+        self.width * 4
+    }
+}

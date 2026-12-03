@@ -5,6 +5,101 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versioning: [SemVer](ht
 
 ## [Unreleased]
 
+## [2.0.0-alpha.23] - 2026-12-03
+
+Три пункта из отчёта Kover. Пункт про `let from` оказался пустым: в
+репозитории этого кода нет и не было (см. ниже); два других реализованы.
+
+### Added
+
+- **`Matrix` / `qr()` — плотная матрица одним примитивом.** QR рисуется
+  одним узлом и одной `Primitive::Image`, а не 441 абсолютно
+  позиционированным `Element`: измерено тестом — 441 модуль = 1 узел, 1
+  image-примитива. Пиксели строятся по модулям (`scale`, `dark`/`light`,
+  `quiet`), хэндл считается из содержимого, поэтому неизменная матрица не
+  создаёт второй картинки при пересборке.
+- **`Element::generated_image`**: описание само несёт пиксели для
+  сгенерированных изображений, и рантайм регистрирует их перед отрисовкой
+  (`collect_generated_images`). Приложению больше не нужно вести хэндлы для
+  картинок, которые оно не грузило с диска. `ImageData` переехал в
+  `gost-core` — это чистые данные, и теперь `gost-widgets` строит матрицы, не
+  завися от рендерера.
+- **Хук диалога файла** (`file-dialog`): `take_file_request()` возвращает
+  фильтры, диалог открывается в отдельном потоке (`rfd` через портал),
+  результат приходит в `on_file_picked(Option<PathBuf>)` на UI-потоке —
+  отмена это `None`, а не ошибка. Цикл событий не блокируется и, пока диалог
+  открыт, просыпается на 33 мс, потому что запись из чужого потока
+  `ControlFlow::WaitUntil` не будит — без этого результат лежал бы до
+  следующего движения мыши. Фича опциональна: `rfd` тянет портал и wayland,
+  поэтому приложения без файлов не платят; бюджет shipping не изменился
+  (9.96 MiB).
+
+### Not reproduced
+
+- **`let from` в WGSL.** В репозитории его нет: в шейдере стоит
+  `let angle_start`, замена сделана ещё в alpha.3 и записана в CHANGELOG.
+  `git log -S "let from = in.gradient2.x"` пуст по всем веткам, рабочее дерево
+  GPU-крейта чистое. Репорт Kover опирался на локальную правку, которой в
+  этом дереве нет; чинить нечего. Если она вернётся — имя `angle_start` уже
+  правильное и `from` не используется.
+
+### Fixed (в ходе работы)
+
+- Логика «разбудить цикл, пока открыт диалог» сначала была вставлена
+  мёртвым блоком (`let now = ...; let _ = now;`) — поймано компилятором и
+  убрано; сам дедлайн продлевается рядом с `set_control_flow`.
+
+
+## [2.0.0-alpha.22] - 2026-12-03
+
+WASM-запуск (проверка возможности → runnable-прототип, ADR-006: web = CPU
+Canvas 2D сначала).
+
+### Added
+
+- **`gost-platform` собирается и запускается под `wasm32-unknown-unknown`.**
+  Весь headless-стек (core, css, html, text, render, render-cpu, widgets,
+  runtime) компилировался под wasm и до этого без единой правки; не хватало
+  двух вещей в `gost-platform` и входа. Новый feature `web` (только он тянет
+  `wasm-bindgen`) и пример `examples/web.rs` (cdylib, `required-features`,
+  на не-wasm собирается пустым `main`, чтобы `--all-targets`-гейты не видели
+  wasm-вход): та же вьюха, что у нативного smoke, CPU-презентер через
+  softbuffer. HTML-хост и wasm-bindgen-glue в демо `.wasm-check/web/`.
+- **Пример проверен запуском, не только сборкой.** Headless Firefox 161
+  (WebDriver BiDi-проба): `[gost] on_ready presenter=Cpu` приходит из wasm,
+  canvas 1280×900 в DOM живёт между пробами, на скриншоте отрисована сцена
+  тёмной темы с акцентом `#C5A1FF` — это `accent: Color::hex(0xC5A1FF)`
+  из `gost-core/src/theme.rs`. Скриншот и пробные скрипты — в `.wasm-check/`.
+
+### Fixed
+
+- **`gost-platform` под wasm падал на типе часов.** `ControlFlow::WaitUntil`
+  на web ждёт `web_time::Instant`, код давал `std::time::Instant` — ровно
+  одна ошибка компиляции. Заменено на `web-time` (новая workspace-зависимость;
+  на не-wasm реэкспортирует `std::time`, поведение других платформ не меняет).
+- **Canvas не появлялся в DOM.** winit-web по умолчанию `append: false`:
+  окно и canvas жили в Rust, но в страницу не вставлялись — приложение
+  работало «в никуда». Под wasm включён
+  `WindowAttributesExtWebSys::with_append(true)`.
+
+### Notes
+
+- **Штатный бросок winit на web — не ошибка.** `start()` разматывается через
+  `"Using exceptions for control flow…"`: winit так покидает синхронный
+  Rust-стек, цикл продолжается JS-колбэками. Хост его проглатывает.
+- **Чего правка не делает:** GPU на wasm (wgpu собран без `webgpu`/`webgl`,
+  рантайм-адаптера на wasm нет — отдельный этап); headless-браузер в CI
+  (в CI.md это «Web/wasm | gost-platform-web не создан» — джоб теперь
+  реализуем, прототип доказывает запускаемость); клики в headless.
+- Гейты: fmt, clippy `-D warnings` native `--all-features`, clippy wasm
+  `--features web`, `cargo check --all-targets` — зелёные; release-wasm
+  (lto=fat, panic=abort) — 5.3 МБ raw / 4.3 МБ после wasm-bindgen.
+- В пути `cargo deny` поймал yanked `pin-project-lite 0.2.17` (транзитив
+  futures-util/tokio/tracing, был в lock ещё на HEAD). Это внешний дрейф
+  (yank на crates.io после последнего зелёного прогона), не следствие этой
+  правки; lock обновлён до не-yanked `0.2.19` — изменения чисто
+  lock-файловые.
+
 ## [2.0.0-alpha.21] - 2026-12-02
 
 Разбор двух красных прогонов после alpha.20 (GitHub не выдал macOS-раннер;

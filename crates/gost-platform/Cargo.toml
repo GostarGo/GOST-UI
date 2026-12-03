@@ -10,6 +10,9 @@ gost-core.workspace = true
 gost-runtime.workspace = true
 winit.workspace = true
 gost-render-gpu = { workspace = true, optional = true }
+rfd = { version = "0.18", optional = true, default-features = false, features = [
+    "xdg-portal",
+] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 softbuffer.workspace = true
@@ -26,6 +29,10 @@ gles = ["gost-render-gpu/gles"]
 # POS and custom-chrome apps opt in instead of paying for a titlebar.
 decorations = ["winit/wayland-csd-adwaita"]
 accessibility = ["dep:accesskit", "dep:accesskit_winit"]
+# Native file dialogs via the desktop portal (rfd). Optional on purpose: the
+# dependency drags in the portal and wayland client stacks, and an app that
+# never opens a file should not pay for them.
+file-dialog = ["dep:rfd"]
 native-activity = ["winit/android-native-activity"]
 game-activity = ["winit/android-game-activity"]
 
