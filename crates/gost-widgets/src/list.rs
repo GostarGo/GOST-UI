@@ -375,6 +375,26 @@ impl Default for List {
     }
 }
 
+impl List {
+    /// A virtualized list: only the rows inside the viewport exist.
+    ///
+    /// See ADR-030 for why the spec lives in the tree instead of the app
+    /// feeding a scroll offset back. `total` rows of `row_height` cost a
+    /// viewport of nodes, not a data set.
+    #[must_use]
+    pub fn virtualized(
+        total: usize,
+        row_height: f32,
+        gap: f32,
+        build: impl Fn(usize) -> gost_core::Element + 'static,
+    ) -> gost_core::Element {
+        gost_core::Element::new("list")
+            .width_full()
+            .column()
+            .virtual_rows(total, row_height, gap, build)
+    }
+}
+
 impl Widget for List {
     fn build(&self, theme: &Theme) -> Element {
         let mut list = Element::new("list").width_full().column().gap(self.gap);

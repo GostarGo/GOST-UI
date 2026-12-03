@@ -119,6 +119,7 @@ impl UiRuntime {
         if !self.set_scroll(viewport, 0.0, moved) {
             return false;
         }
+        self.refresh_virtual(viewport);
         // Immediate wheel response also carries momentum: a fast trackpad
         // emits many small deltas, and their kicks accumulate into a coast.
         let velocity = self
@@ -181,7 +182,9 @@ impl UiRuntime {
             .map(|node| node.scroll.y)
             .unwrap_or(0.0);
         let (velocity, moved) = momentum.integrate(momentum.velocity, dt, offset, max_offset);
-        self.set_scroll(momentum.node, 0.0, moved);
+        if self.set_scroll(momentum.node, 0.0, moved) {
+            self.refresh_virtual(momentum.node);
+        }
         if velocity == 0.0 || moved >= max_offset || moved <= 0.0 {
             // Settled: decayed out, or pinned at either bound.
             let pinned = moved >= max_offset || moved <= 0.0;
@@ -212,6 +215,50 @@ impl UiRuntime {
         match &self.momentum {
             Some(m) => self.tree.is_alive(m.node) && self.tree.generation(m.node) == m.generation,
             None => false,
+        }
+    }
+}
+
+impl UiRuntime {
+    /// Moves the visible window of a virtualized node after its scroll changed.
+    ///
+    /// The description is not consulted: the spec lives on the node, which is
+    /// the whole reason virtualization is inside the tree (ADR-030). Costs a
+    /// few row builds, not a `view()` call.
+    pub(crate) fn refresh_virtual(&mut self, id: gost_core::NodeId) {
+        if self.tree.resync_virtual(id) {
+            // The children were replaced, so the subtree needs layout and a
+            // repaint; damage then narrows to what actually moved.
+            self.damage_full = true;
+            self.mark_paint(id);
+        }
+    }
+
+    /// Refreshes every virtualized node under `id`, including `id` itself.
+    ///
+    /// The scroll is applied on the viewport, but the virtual list is a
+    /// descendant of it: refreshing only the scrolled node moved the pixels and
+    /// left the row window where it was.
+    pub(crate) fn refresh_virtual_descendant(&mut self, id: gost_core::NodeId) {
+        let mut targets = vec![id];
+        let mut queue = vec![id];
+        while let Some(current) = queue.pop() {
+            let Some(node) = self.tree.get(current) else {
+                continue;
+            };
+            for &child in &node.children {
+                targets.push(child);
+                queue.push(child);
+            }
+        }
+        for target in targets {
+            if self
+                .tree
+                .get(target)
+                .is_some_and(|node| node.virtual_spec.is_some())
+            {
+                self.refresh_virtual(target);
+            }
         }
     }
 }

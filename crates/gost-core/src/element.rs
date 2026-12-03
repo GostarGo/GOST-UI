@@ -73,6 +73,85 @@ pub struct RegionBinding {
     pub build: Rc<dyn Fn() -> Element>,
 }
 
+/// Everything needed to materialise the visible rows of a long list.
+///
+/// Lives here, next to `Element`, because it *is* description vocabulary:
+/// `Element::virtual_rows` is its only constructor. It used to sit in its own
+/// module, which the structural linter flagged as a cycle — the spec names
+/// `Element` in its builder type and `Element` names the spec.
+#[derive(Clone)]
+pub struct VirtualSpec {
+    /// Rows in the data set.
+    pub total: usize,
+    /// Height of one row in logical pixels; uniform on purpose — a list with
+    /// per-row heights cannot be virtualised without measuring off-screen
+    /// rows, which is the cost this feature exists to avoid.
+    pub row_height: f32,
+    /// Gap between rows; part of the stride so the scroll maths matches the
+    /// painted positions exactly.
+    pub gap: f32,
+    /// Extra rows built above and below the viewport, so a fast scroll does not
+    /// flash empty space for one frame.
+    pub overscan: usize,
+    /// Builds one row by index. Called only for the visible window.
+    pub build: std::rc::Rc<dyn Fn(usize) -> Element>,
+}
+
+impl std::fmt::Debug for VirtualSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtualSpec")
+            .field("total", &self.total)
+            .field("row_height", &self.row_height)
+            .field("gap", &self.gap)
+            .field("overscan", &self.overscan)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VirtualSpec {
+    /// Distance from the start of one row to the start of the next.
+    #[must_use]
+    pub fn stride(&self) -> f32 {
+        (self.row_height + self.gap).max(1.0)
+    }
+
+    /// Total painted height of the list, what the scrollbar range is derived
+    /// from.
+    #[must_use]
+    pub fn content_height(&self) -> f32 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        self.total as f32 * self.stride() - self.gap
+    }
+
+    /// The half-open row range that must exist for a viewport of
+    /// `viewport_height` at `scroll`.
+    ///
+    /// Clamped to the data set, and never empty for a non-empty list: an
+    /// unclamped range at the very bottom would be `total..total` and the
+    /// viewport would render blank.
+    #[must_use]
+    pub fn visible_range(&self, scroll: f32, viewport_height: f32) -> (usize, usize) {
+        if self.total == 0 || viewport_height <= 0.0 {
+            return (0, 0);
+        }
+        let stride = self.stride();
+        let first = (scroll.max(0.0) / stride).floor() as usize;
+        let last = ((scroll.max(0.0) + viewport_height) / stride).ceil() as usize + 1;
+        let start = first.saturating_sub(self.overscan).min(self.total);
+        let end = last.saturating_add(self.overscan).min(self.total);
+        (start, end.max(start))
+    }
+
+    /// Vertical offset of row `index` inside the content, for a spacer that
+    /// keeps the scrollable height correct.
+    #[must_use]
+    pub fn offset_of(&self, index: usize) -> f32 {
+        index as f32 * self.stride()
+    }
+}
+
 #[derive(Clone)]
 pub struct Element {
     pub tag: &'static str,
@@ -87,6 +166,9 @@ pub struct Element {
     /// The runtime registers them before painting, so the app never has to
     /// track handles for images it did not load from disk.
     pub image_pixels: Option<std::rc::Rc<crate::image::ImageData>>,
+    /// Row virtualization: children are materialised from this spec instead of
+    /// `children`. See `VirtualSpec` and ADR-030.
+    pub virtual_spec: Option<std::rc::Rc<VirtualSpec>>,
     pub aria_label: Option<String>,
     /// Paint-time translation applied to this node's descendants.
     ///
@@ -155,6 +237,7 @@ impl Element {
             icon: None,
             image: None,
             image_pixels: None,
+            virtual_spec: None,
             aria_label: None,
             scroll: Point::ZERO,
             children: Vec::new(),
@@ -234,6 +317,27 @@ impl Element {
     ) -> Self {
         self.image = Some((handle, fit));
         self.image_pixels = Some(std::rc::Rc::new(pixels));
+        self
+    }
+
+    /// Turns this node into a virtualized list: only the rows inside the
+    /// viewport exist. `children` is ignored when a spec is present, so the
+    /// caller never builds thousands of `Element`s just to have them dropped.
+    #[must_use]
+    pub fn virtual_rows(
+        mut self,
+        total: usize,
+        row_height: f32,
+        gap: f32,
+        build: impl Fn(usize) -> Element + 'static,
+    ) -> Self {
+        self.virtual_spec = Some(std::rc::Rc::new(VirtualSpec {
+            total,
+            row_height,
+            gap,
+            overscan: 4,
+            build: std::rc::Rc::new(build),
+        }));
         self
     }
 

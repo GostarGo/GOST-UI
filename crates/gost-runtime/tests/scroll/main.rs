@@ -7,6 +7,12 @@
 //! tests therefore check three consumers against each other, not against a
 //! number I decided in advance.
 
+//! Scrolling, as one suite: painted/hit/a11y agreement (A2d) and the momentum
+//! physics that drives it. Two files, one topic — the structural linter counts
+//! the test directory, and merging by *subject* is what keeps it honest.
+
+mod inertia;
+
 use gost_core::{Element, Size, Theme};
 use gost_runtime::UiRuntime;
 use gost_widgets::{Column, ListRow, ScrollView, Text, Widget};

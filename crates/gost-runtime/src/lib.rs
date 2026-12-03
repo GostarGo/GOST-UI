@@ -226,6 +226,11 @@ impl UiRuntime {
             // scroll every frame would pay the full diff forever.
             self.damage_full = true;
             self.mark_paint(id);
+            // A virtualized descendant moves its window with the scroll. Done
+            // here rather than at each call site: `set_scroll` is the only
+            // door to a scroll change, so this is the only place that cannot
+            // forget.
+            self.refresh_virtual_descendant(id);
         }
         changed || override_changed
     }
@@ -1598,7 +1603,7 @@ impl UiRuntime {
     /// Marks a node as needing a repaint and tells its ancestors that their
     /// subtree holds pending work, so neither the layout walk nor the region
     /// walk can skip past it.
-    fn mark_paint(&mut self, id: NodeId) {
+    pub(crate) fn mark_paint(&mut self, id: NodeId) {
         if let Some(node) = self.tree.get_mut(id) {
             node.flags.insert(gost_core::NodeFlags::PAINT);
         }

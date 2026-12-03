@@ -7,10 +7,10 @@ use gost_core::{InputEvent, Modifiers, Point, Size, Theme};
 use gost_runtime::UiRuntime;
 use gost_widgets::{Column, ListRow, ScrollView, Widget};
 
-const VIEWPORT: Size = Size::new(393.0, 852.0);
+const INERTIA_VIEWPORT: Size = Size::new(393.0, 852.0);
 
 /// 40 rows × 74 px ≈ 2960 px of content in a 600 px viewport.
-fn runtime() -> UiRuntime {
+fn inertia_runtime() -> UiRuntime {
     let theme = Theme::dark();
     let mut column = Column::new().gap(6.0);
     for index in 0..40 {
@@ -19,9 +19,9 @@ fn runtime() -> UiRuntime {
     let screen = Column::new()
         .padding(12.0)
         .width_full()
-        .height(VIEWPORT.height)
+        .height(INERTIA_VIEWPORT.height)
         .child(ScrollView::new().offset(0.0).height(600.0).child(column));
-    let mut runtime = UiRuntime::new(VIEWPORT, theme);
+    let mut runtime = UiRuntime::new(INERTIA_VIEWPORT, theme);
     runtime
         .prepare(screen.build(&Theme::dark()))
         .expect("prepare");
@@ -29,7 +29,7 @@ fn runtime() -> UiRuntime {
     runtime
 }
 
-fn wheel(runtime: &mut UiRuntime, delta: f32) {
+fn wheel_event(runtime: &mut UiRuntime, delta: f32) {
     runtime.dispatch(InputEvent::Wheel {
         position: Point::new(200.0, 300.0),
         delta,
@@ -37,7 +37,7 @@ fn wheel(runtime: &mut UiRuntime, delta: f32) {
     });
 }
 
-fn offset(runtime: &UiRuntime) -> f32 {
+fn scroll_offset(runtime: &UiRuntime) -> f32 {
     runtime
         .tree()
         .iter()
@@ -48,28 +48,32 @@ fn offset(runtime: &UiRuntime) -> f32 {
 
 #[test]
 fn a_wheel_step_moves_the_viewport_immediately() {
-    let mut runtime = runtime();
+    let mut runtime = inertia_runtime();
     // winit sign: delta < 0 scrolls down (content moves up), which at offset 0
     // is the only direction that can visibly move anything.
-    wheel(&mut runtime, -1.0);
-    let moved = offset(&runtime);
+    wheel_event(&mut runtime, -1.0);
+    let moved = scroll_offset(&runtime);
     assert!(
         moved > 0.0 && moved <= 40.0 * 1.5,
         "one wheel line moves the viewport by its step, got {moved}"
     );
     // One line back up lands exactly at the top bound...
-    wheel(&mut runtime, 1.0);
-    assert_eq!(offset(&runtime), 0.0, "back at the top");
+    wheel_event(&mut runtime, 1.0);
+    assert_eq!(scroll_offset(&runtime), 0.0, "back at the top");
     // ...and further up is an honest no-op.
-    wheel(&mut runtime, 1.0);
-    assert_eq!(offset(&runtime), 0.0, "up at the top bound must not move");
+    wheel_event(&mut runtime, 1.0);
+    assert_eq!(
+        scroll_offset(&runtime),
+        0.0,
+        "up at the top bound must not move"
+    );
 }
 
 #[test]
 fn momentum_spins_after_the_wheel_and_decays_to_a_stop() {
-    let mut runtime = runtime();
+    let mut runtime = inertia_runtime();
     for _ in 0..3 {
-        wheel(&mut runtime, -1.0);
+        wheel_event(&mut runtime, -1.0);
     }
     assert!(runtime.has_active_animations(), "three lines start a coast");
 
@@ -79,16 +83,16 @@ fn momentum_spins_after_the_wheel_and_decays_to_a_stop() {
         frames += 1;
         assert!(frames < 600, "a coast must settle within 10 s of frames");
     }
-    let final_offset = offset(&runtime);
+    let final_offset = scroll_offset(&runtime);
     assert!(final_offset > 0.0, "the coast covered real distance");
 }
 
 #[test]
 fn the_coast_stops_at_the_content_bound() {
-    let mut runtime = runtime();
+    let mut runtime = inertia_runtime();
     // A large kick straight to the far bound: 40 lines ≈ 1600 px > content.
     for _ in 0..20 {
-        wheel(&mut runtime, -2.0);
+        wheel_event(&mut runtime, -2.0);
     }
     let mut frames = 0;
     while runtime.has_active_animations() {
@@ -96,7 +100,7 @@ fn the_coast_stops_at_the_content_bound() {
         frames += 1;
         assert!(frames < 600, "pinned at the bound must settle fast");
     }
-    let final_offset = offset(&runtime);
+    let final_offset = scroll_offset(&runtime);
     let bound = {
         let viewport = runtime
             .tree()
@@ -121,23 +125,23 @@ fn the_coast_stops_at_the_content_bound() {
 fn decay_is_frame_rate_independent() {
     // The same total time split into 60 Hz chunks vs 30 Hz chunks must land
     // within a pixel of each other; otherwise physics depends on frame pacing.
-    let mut a = runtime();
+    let mut a = inertia_runtime();
     for _ in 0..3 {
-        wheel(&mut a, -1.0);
+        wheel_event(&mut a, -1.0);
     }
     while a.has_active_animations() {
         a.advance_animations(1.0 / 60.0);
     }
-    let at_60 = offset(&a);
+    let at_60 = scroll_offset(&a);
 
-    let mut b = runtime();
+    let mut b = inertia_runtime();
     for _ in 0..3 {
-        wheel(&mut b, -1.0);
+        wheel_event(&mut b, -1.0);
     }
     while b.has_active_animations() {
         b.advance_animations(1.0 / 30.0);
     }
-    let at_30 = offset(&b);
+    let at_30 = scroll_offset(&b);
 
     assert!(
         (at_60 - at_30).abs() < 1.0,
@@ -149,7 +153,7 @@ fn decay_is_frame_rate_independent() {
 fn scrolling_is_reflected_in_paint_output() {
     // The scroll must move painted primitives, not just the stored number
     // (the A2d contract from scroll.rs, now for the momentum path).
-    let mut runtime = runtime();
+    let mut runtime = inertia_runtime();
     let before = runtime
         .tree()
         .iter()
@@ -157,7 +161,7 @@ fn scrolling_is_reflected_in_paint_output() {
         .map(|node| node.rect)
         .expect("first row");
     for _ in 0..5 {
-        wheel(&mut runtime, -1.0);
+        wheel_event(&mut runtime, -1.0);
     }
     while runtime.has_active_animations() {
         runtime.advance_animations(1.0 / 60.0);
@@ -166,7 +170,7 @@ fn scrolling_is_reflected_in_paint_output() {
         .tree()
         .iter()
         .find(|node| node.tag == "list-row")
-        .map(|node| node.rect.y - offset(&runtime))
+        .map(|node| node.rect.y - scroll_offset(&runtime))
         .expect("first row");
     assert!(
         (painted - before.y).abs() > 100.0,
@@ -178,15 +182,15 @@ fn scrolling_is_reflected_in_paint_output() {
 
 #[test]
 fn wheel_opposite_direction_stops_the_spin() {
-    let mut runtime = runtime();
+    let mut runtime = inertia_runtime();
     // Spin down first: 10 lines of downward wheel.
     for _ in 0..10 {
-        wheel(&mut runtime, -1.0);
+        wheel_event(&mut runtime, -1.0);
     }
     assert!(runtime.has_active_animations());
     // A flick back against the spin kicks the velocity the other way.
     for _ in 0..10 {
-        wheel(&mut runtime, 1.0);
+        wheel_event(&mut runtime, 1.0);
     }
     let mut frames = 0;
     while runtime.has_active_animations() {
@@ -195,9 +199,9 @@ fn wheel_opposite_direction_stops_the_spin() {
         assert!(frames < 600, "counter-spin must not spin forever");
     }
     assert!(
-        offset(&runtime) <= 400.0,
+        scroll_offset(&runtime) <= 400.0,
         "a counter-flick must not coast further down past 400 px, got {}",
-        offset(&runtime)
+        scroll_offset(&runtime)
     );
 }
 
@@ -205,9 +209,9 @@ fn wheel_opposite_direction_stops_the_spin() {
 fn a_dead_node_ends_its_momentum() {
     // Covered indirectly: a rebuild that drops the scrolled node must not
     // leave `has_active_animations` true forever. Direct check here.
-    let mut runtime = runtime();
+    let mut runtime = inertia_runtime();
     for _ in 0..3 {
-        wheel(&mut runtime, -1.0);
+        wheel_event(&mut runtime, -1.0);
     }
     assert!(runtime.has_active_animations());
     // Rebuild the screen without a scroll view (the node dies).
@@ -223,14 +227,14 @@ fn a_dead_node_ends_its_momentum() {
 
 #[test]
 fn zero_dt_advances_nothing_but_keeps_the_spin() {
-    let mut runtime = runtime();
+    let mut runtime = inertia_runtime();
     for _ in 0..3 {
-        wheel(&mut runtime, -1.0);
+        wheel_event(&mut runtime, -1.0);
     }
-    let at = offset(&runtime);
+    let at = scroll_offset(&runtime);
     assert!(runtime.advance_animations(0.0), "still spinning");
     assert!(
-        (offset(&runtime) - at).abs() < 0.01,
+        (scroll_offset(&runtime) - at).abs() < 0.01,
         "dt=0 must not move anything"
     );
 }
