@@ -125,6 +125,36 @@ impl Primitive {
 }
 
 impl Scene {
+    /// Why this frame must bypass the GPU backend, or `None` when the GPU can
+    /// draw every primitive in it.
+    ///
+    /// The reason is a string, not a bool, because "fell back to CPU" without
+    /// a cause is the kind of message that teaches nobody anything. Two cases
+    /// exist today and both are silent wrong pixels if ignored:
+    ///
+    /// * an `Image` whose handle has no registered pixels — the GPU paints
+    ///   nothing, the CPU paints nothing either, but the *difference* is that
+    ///   a scene with a missing image is a mistake worth counting;
+    /// * a primitive a future backend feature adds and today's shaders do not
+    ///   implement (kept generic so the predicate does not rot).
+    ///
+    /// `registered` is the set of handles the caller can supply; passing it in
+    /// keeps the scene a plain value with no global state.
+    #[must_use]
+    pub fn cpu_only(
+        &self,
+        registered: &std::collections::HashSet<ImageHandle>,
+    ) -> Option<&'static str> {
+        for primitive in &self.primitives {
+            if let Primitive::Image { handle, .. } = primitive
+                && !registered.contains(handle)
+            {
+                return Some("image handle has no registered pixels");
+            }
+        }
+        None
+    }
+
     pub fn clear(&mut self) {
         self.primitives.clear();
         self.node_ranges.clear();

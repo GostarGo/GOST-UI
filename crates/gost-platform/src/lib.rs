@@ -173,6 +173,13 @@ pub trait PlatformApp {
         None
     }
 
+    /// Frame counters after every painted frame.
+    ///
+    /// The app gets them instead of reaching into the runtime: a status bar
+    /// wants "which backend, how many frames fell back, how much was
+    /// repainted", and none of that is the framework's business to display.
+    fn on_frame_stats(&mut self, _stats: &gost_core::FrameStats) {}
+
     /// The result of [`PlatformApp::open_file`], on the UI thread.
     ///
     /// `None` means the dialog was cancelled. Called at most once per
@@ -333,13 +340,27 @@ impl GpuPresenter {
         }
     }
 
-    fn present(&mut self, runtime: &UiRuntime, logical: Size, target: Size) {
+    fn present(&mut self, runtime: &mut UiRuntime, logical: Size, target: Size) {
         self.surface.resize(target);
         let scale = if logical.width > 0.0 {
             target.width / logical.width
         } else {
             1.0
         };
+        // A frame the shaders cannot draw is rasterized by the CPU and blitted
+        // by the GPU, in the same window. Switching presenters instead would
+        // tear down the surface, which the user sees as a flicker.
+        if let Some(reason) = runtime.cpu_only_reason() {
+            eprintln!("gpu present: CPU frame ({reason})");
+            runtime.mark_cpu_fallback();
+            // The buffer's own size, not the window's: the CPU frame renders at
+            // viewport * scale and the blit stretches it to the surface.
+            let painted = runtime.painted_size();
+            if let Err(error) = self.surface.present_rgba(runtime.rgba(), painted) {
+                eprintln!("gpu present (cpu frame): {error}");
+            }
+            return;
+        }
         let scene = runtime.scene().scaled(scale);
         if let Err(error) = self.surface.render(&scene, runtime.fonts(), target) {
             eprintln!("gpu present: {error}");
@@ -813,11 +834,13 @@ impl<A: PlatformApp> Handler<A> {
                     .map(|window| window.scale_factor() as f32)
                     .unwrap_or(1.0);
                 let logical = Size::new(target.width / scale, target.height / scale);
-                gpu.present(&self.runtime, logical, target);
+                gpu.present(&mut self.runtime, logical, target);
             }
         }
         #[cfg(feature = "accessibility")]
         self.update_accessibility();
+        let stats = self.runtime.stats();
+        self.app.on_frame_stats(&stats);
     }
 }
 

@@ -50,6 +50,10 @@ pub struct FrameStats {
     /// Primitives actually handed to the renderer (A2: must drop to the
     /// primitives overlapping the damage rect).
     pub primitives_painted: usize,
+    /// True when this frame was rasterized by the CPU and only blitted by the
+    /// GPU. A counter, not an estimate: "the GPU fell back" without a number
+    /// is exactly the kind of claim that hides a permanent regression.
+    pub cpu_fallback_frame: bool,
     /// True when the frame repainted the whole surface.
     pub full_damage: bool,
     /// Damage area in logical px², or the whole viewport when `full_damage`.
