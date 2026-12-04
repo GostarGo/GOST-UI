@@ -224,7 +224,7 @@ jobs:
           # Build first: `cargo test` below must not race the timeout of a
           # cold build while weston is already running.
           ./scripts/cargo.sh build -p gost-platform --features accessibility --example smoke
-          ./scripts/ci/atspi-e2e.sh'
+          ./scripts/ci/atspi-e2e.sh
       - name: Dump compositor log on failure
         if: failure()
         run: cat "${XDG_RUNTIME_DIR:-/tmp/gost-wayland-runtime}/weston.log" || true
