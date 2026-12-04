@@ -1,6 +1,6 @@
 # GOST UI
 
-Текущая версия: **2.0.0-alpha.27** (см. [VERSION](VERSION), [CHANGELOG](CHANGELOG.md), [VERSIONING](docs/VERSIONING.md)).
+Текущая версия: **2.0.0-alpha.28** (см. [VERSION](VERSION), [CHANGELOG](CHANGELOG.md), [VERSIONING](docs/VERSIONING.md)).
 
 Лёгкий кроссплатформенный UI-framework на Rust: типизированные виджеты,
 flex/grid layout через Taffy, программный CPU/GPU-рендеринг, CSS-subset,

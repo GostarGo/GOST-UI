@@ -122,6 +122,10 @@ fn spawn_file_dialog(slot: Arc<Mutex<Option<Option<std::path::PathBuf>>>>, filte
 /// Android path and the window attributes — and a change to one silently
 /// disagreed with the others.
 const PHONE_SIZE: (f32, f32) = (393.0, 852.0);
+// Only the desktop branch picks this, so it must carry the same `cfg` as its
+// use: an unconditional constant is dead code on Android, and `-D warnings`
+// makes dead code fatal there. Caught by the Android job, not by a local build.
+#[cfg(not(target_os = "android"))]
 const DESKTOP_SIZE: (f32, f32) = (1280.0, 900.0);
 const MIN_SIZE: (f32, f32) = (393.0, 600.0);
 
