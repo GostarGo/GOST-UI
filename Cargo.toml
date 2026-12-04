@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.30"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -44,6 +44,10 @@ winit = { version = "0.30.13", default-features = false, features = [
     "wayland",
     "wayland-dlopen",
 ] }
+# Re-exports `std::time` on native targets and maps `Instant` to
+# `performance.now()` on wasm, which is what winit's `ControlFlow::WaitUntil`
+# expects there. The platform's frame deadlines run through it everywhere.
+web-time = "1.1.0"
 softbuffer = { version = "0.4.8", default-features = false, features = [
     "x11",
     "x11-dlopen",

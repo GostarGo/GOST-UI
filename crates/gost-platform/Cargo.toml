@@ -4,12 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# Examples are declared explicitly: `web` is a cdylib with `required-features`,
+# which autodiscovery would otherwise try to build for every target.
+autoexamples = false
 
 [dependencies]
 gost-core.workspace = true
 gost-runtime.workspace = true
 winit.workspace = true
 gost-render-gpu = { workspace = true, optional = true }
+web-time.workspace = true
 rfd = { version = "0.18", optional = true, default-features = false, features = [
     "xdg-portal",
 ] }
@@ -29,6 +33,8 @@ gles = ["gost-render-gpu/gles"]
 # POS and custom-chrome apps opt in instead of paying for a titlebar.
 decorations = ["winit/wayland-csd-adwaita"]
 accessibility = ["dep:accesskit", "dep:accesskit_winit"]
+# wasm: pulls wasm-bindgen in for the `web` example (CPU Canvas path, ADR-006).
+web = ["dep:wasm-bindgen"]
 # Native file dialogs via the desktop portal (rfd). Optional on purpose: the
 # dependency drags in the portal and wayland client stacks, and an app that
 # never opens a file should not pay for them.
@@ -40,3 +46,24 @@ game-activity = ["winit/android-game-activity"]
 softbuffer.workspace = true
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true, default-features = false, features = ["accesskit_android", "rwh_06"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# Only the `web` feature pulls wasm-bindgen in.
+wasm-bindgen = { version = "0.2", optional = true }
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+web-sys = { version = "0.3", features = ["console"] }
+
+# The wasm launch demo: a cdylib with a `#[wasm_bindgen(start)]`, built only
+# with `--features web` so native `--all-targets` gates never try to link a
+# wasm entry point.
+[[example]]
+name = "web"
+path = "examples/web.rs"
+crate-type = ["cdylib"]
+required-features = ["web"]
+
+# Windowed smoke (scripts/ci/smoke.sh) — explicit now that autodiscovery is off.
+[[example]]
+name = "smoke"
+path = "examples/smoke.rs"

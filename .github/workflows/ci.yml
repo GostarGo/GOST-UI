@@ -352,6 +352,35 @@ jobs:
           fi
           exit $status
 
+  wasm-build:
+    name: WASM · wasm32-unknown-unknown
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # The only real check the web path gets: no local machine can install the
+      # wasm target here (read-only toolchain), so this job is the gate.
+      - name: Check the web example for wasm
+        run: |
+          cargo check -p gost-platform --target wasm32-unknown-unknown \
+            --features web --example web
+      # `wasm-bindgen` is what actually produces something a browser can load;
+      # a cdylib that assembles but cannot be bound is not a runnable demo.
+      - name: Build the cdylib
+        run: |
+          cargo build -p gost-platform --release --target wasm32-unknown-unknown \
+            --features web --example web
+      - name: Verify the artifacts exist
+        run: |
+          test -f target/wasm32-unknown-unknown/release/examples/web.wasm || {
+            echo "::error title=wasm::the build produced no .wasm"; exit 1; }
+          ls -la target/wasm32-unknown-unknown/release/examples/
+
   ios-build:
     name: iOS · ${{ matrix.target }}
     needs: static

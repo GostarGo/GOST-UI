@@ -140,7 +140,7 @@ PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
 | Android-артефакт в релизе | `gost-ui` — rlib: `.so` не производится; пустые архивы публиковались до alpha.15, job убран | cdylib-крейт с JNI-точками входа, затем вернуть job в release.yml |
 | iOS Simulator | нет `.xcodeproj` и UIKit-обёртки surface | scaffold + `xcodebuild -destination "platform=iOS Simulator"` |
 | POS / DRM / fbdev | бэкенд не реализован | self-hosted раннер с железом |
-| Web/wasm | `gost-platform-web` не создан | джоб `wasm32-unknown-unknown` + headless-браузер |
+| Web/wasm в браузере | сборка и артефакт проверяются джобом `WASM · wasm32-unknown-unknown`, но headless-браузера нет | добавить прогон wasm-bindgen-test в headless Chrome/Firefox |
 | a11y e2e (L5) | AccessKit-дерево строится, но AT-клиент не подключается | AT-SPI тест на Linux-раннере |
 | frame time / RSS | харнес есть (`examples/perf`, baseline в `docs/bench/`), гейта нет | несколько прогонов `perf --json` как артефакт, потом медиана и порог (§6–7 PERFORMANCE.md) |
 

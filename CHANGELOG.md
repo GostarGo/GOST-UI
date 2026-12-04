@@ -5,6 +5,40 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versioning: [SemVer](ht
 
 ## [Unreleased]
 
+## [2.0.0-alpha.30] - 2026-12-04
+
+**WASM-путь введён в дерево и закрыт гейтом.** До этого выпуска CHANGELOG
+уже объявлял «WASM-запуск» (запись alpha.22), но кода в репозитории не было:
+web-пример существовал только в рабочем дереве и в коммиты не попал. Это
+ровно тот случай, когда документ обещает больше, чем есть, — исправлено
+кодом, а не правкой текста.
+
+### Added
+
+- **`crates/gost-platform/examples/web.rs`** — запуск на
+  `wasm32-unknown-unknown`: тот же smoke-вид, CPU-презентер, `#[wasm_bindgen(start)]`,
+  лог backend'а через `web_sys::console`. На нативных целях пример
+  компилируется в пустой `main`, чтобы `--all-targets` не пытался линковать
+  wasm-точку входа.
+- **`web-time`**: `Instant` в цикле событий. На нативных целях это
+  ре-экспорт `std::time`, на wasm — `performance.now()`, без которого
+  `ControlFlow::WaitUntil` не во что считать дедлайны.
+- **`with_append(true)`** на wasm: winit по умолчанию держит канвас вне
+  страницы, и приложение работает, но не видно.
+- **CI-job `WASM · wasm32-unknown-unknown`**: `cargo check` с
+  `--features web`, затем `cargo build --release`, затем проверка, что
+  `.wasm` действительно появился. Без этого шага wasm-путь остался бы
+  непроверенным кодом.
+
+### Honest limitation
+
+Локально wasm-цель **не проверяется**: `rustup target add
+wasm32-unknown-unknown` упирается в read-only файловую систему окружения.
+Поэтому единственная настоящая проверка — CI-job выше; локально проверено
+только то, что нативная сборка с `--features web` и весь `--all-targets`
+проходят (они и проходят).
+
+
 ## [2.0.0-alpha.29] - 2026-12-04
 
 Фаза 5, часть вторая: **DataGrid v1** — колонки, выбор строки и сортировка

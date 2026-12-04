@@ -4,7 +4,11 @@
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// `web-time` re-exports `std::time` on native targets and maps `Instant` to
+// `performance.now()` on wasm. winit's `ControlFlow::WaitUntil` is driven by
+// this clock, and the event loop has no `std::time::Instant` on the web.
+use web_time::Instant;
 
 #[cfg(feature = "accessibility")]
 use accesskit::{
@@ -30,6 +34,8 @@ use winit::platform::android::ActiveEventLoopExtAndroid;
 use winit::platform::android::EventLoopBuilderExtAndroid;
 #[cfg(target_os = "android")]
 use winit::platform::android::activity::AndroidApp;
+#[cfg(target_family = "wasm")]
+use winit::platform::web::WindowAttributesExtWebSys;
 use winit::window::{Window, WindowId};
 
 #[cfg(feature = "gpu")]
@@ -897,6 +903,11 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
         // happened to win the race, on Windows and macOS the smoke job
         // panicked at startup. Android keeps the platform default because its
         // window lifecycle belongs to the activity.
+        // On wasm, winit keeps the canvas off-page by default
+        // (`append: false`). The web launch opts in, otherwise the app runs
+        // and never becomes visible in the DOM.
+        #[cfg(target_family = "wasm")]
+        let attributes = attributes.with_append(true);
         #[cfg(not(target_os = "android"))]
         let attributes = attributes.with_visible(false);
         let window = match event_loop.create_window(attributes) {
