@@ -1968,3 +1968,9 @@ GPU-бинарник 8.99 MiB при цели 7 (1.6 MiB из этого — д�
 
 - Introduce SemVer versioning, VERSION and release tooling.
 
+## [2.0.0-alpha.36] - 2026-12-05
+
+### Changed
+
+- CI: Linux-джобы не зависят от macOS-раннеров
+

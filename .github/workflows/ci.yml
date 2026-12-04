@@ -75,7 +75,7 @@ jobs:
   # ---------------------------------------------------------------------------
   locality:
     name: Locality · counters per keystroke
-    needs: test
+    needs: static
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -94,7 +94,7 @@ jobs:
   # ---------------------------------------------------------------------------
   smoke-x11:
     name: Smoke · X11 + xdotool click
-    needs: test
+    needs: static
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -195,7 +195,7 @@ jobs:
 
   smoke-wayland:
     name: Smoke · Wayland (Weston headless)
-    needs: test
+    needs: static
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -231,7 +231,7 @@ jobs:
 
   smoke-macos:
     name: Smoke · macOS window (Metal)
-    needs: test
+    needs: static
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -263,7 +263,7 @@ jobs:
 
   smoke-windows:
     name: Smoke · Windows window (DX12)
-    needs: test
+    needs: static
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -432,7 +432,7 @@ jobs:
   # ---------------------------------------------------------------------------
   size-budget:
     name: Size budget · ${{ matrix.os }}
-    needs: test
+    needs: static
     strategy:
       fail-fast: false
       matrix:
