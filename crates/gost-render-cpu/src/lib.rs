@@ -74,6 +74,23 @@ impl CpuRenderer {
         &self.pixmap
     }
 
+    /// Pixel dimensions of the last frame.
+    ///
+    /// A narrow accessor on purpose: the runtime asks "how big is the frame",
+    /// not "give me the pixmap". Handing out the `Pixmap` made every caller a
+    /// potential mutator of the live surface (the structural linter counted
+    /// three such reach-ins).
+    #[must_use]
+    pub fn size(&self) -> (u32, u32) {
+        (self.pixmap.width(), self.pixmap.height())
+    }
+
+    /// Straight RGBA bytes of the last frame.
+    #[must_use]
+    pub fn pixels(&self) -> &[u8] {
+        self.pixmap.data()
+    }
+
     pub fn save_png(&self, path: impl AsRef<FsPath>) -> Result<(), RenderError> {
         let bytes = self
             .pixmap

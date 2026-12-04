@@ -43,6 +43,7 @@ impl<T: Widget + ?Sized> Widget for Box<T> {
 // imported by the modules, so the crate API is unchanged.
 
 mod basic;
+mod data_grid;
 mod feedback;
 mod icon;
 mod input;
@@ -54,6 +55,7 @@ mod nav;
 pub use icons::IconKind;
 
 pub use basic::{Button, ButtonVariant, Card, SectionLabel, Text};
+pub use data_grid::{DataGrid, GridColumn, SortDirection};
 pub use feedback::{Badge, ProgressBar, Spinner, Toast};
 pub use icon::Icon;
 pub use input::{Checkbox, IconButton, Radio, Segmented, Slider, TextField, Toggle};

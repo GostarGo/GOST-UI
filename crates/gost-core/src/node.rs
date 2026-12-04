@@ -209,6 +209,10 @@ pub struct UiTree {
 impl UiTree {
     /// Builds a tree from scratch. Snapshot and headless callers use this;
     /// the live frame path is [`UiTree::sync`].
+    /// Builds a tree from scratch. Public because the runtime's own tests
+    /// compare a reconciled tree against a freshly built one — that comparison
+    /// is the point of the layout-skip suite, so hiding this would hide the
+    /// reference implementation it checks against.
     pub fn from_element(root: Element) -> Self {
         let mut tree = Self::default();
         let mut report = SyncReport::default();

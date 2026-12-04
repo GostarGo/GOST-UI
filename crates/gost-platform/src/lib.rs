@@ -809,10 +809,7 @@ impl<A: PlatformApp> Handler<A> {
             self.app.set_safe_insets(top.max(0.0), right, bottom, left);
         }
 
-        let theme = self.app.theme();
-        self.runtime.set_scale(scale);
-        self.runtime.set_viewport(logical);
-        self.runtime.set_theme(theme);
+        self.runtime.begin_frame(scale, logical, self.app.theme());
         Some((logical, target))
     }
 

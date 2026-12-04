@@ -292,6 +292,14 @@ impl UiRuntime {
         self.tree.iter()
     }
 
+    /// One node by id, for readers that follow a parent link while walking
+    /// [`UiRuntime::inspect`]. Narrow on purpose: the tree itself stays
+    /// private, so a caller cannot mutate it during a walk.
+    #[must_use]
+    pub fn node(&self, id: gost_core::NodeId) -> Option<&gost_core::UiNode> {
+        self.tree.get(id)
+    }
+
     /// Natural (unconstrained) size of one text run in the current fonts.
     ///
     /// The shape of the `field-leak` finding: three probes wanted "what does
@@ -305,6 +313,20 @@ impl UiRuntime {
 
     pub fn tree(&self) -> &UiTree {
         &self.tree
+    }
+
+    /// Everything a frame takes from its window, in one call.
+    ///
+    /// The platform used to poke three setters (`set_scale`, `set_viewport`,
+    /// `set_theme`) before every frame. That is three ways to disagree, and the
+    /// structural linter counted it as the runtime's `theme` and `viewport`
+    /// being known outside the runtime. One entry point, one place to be
+    /// right — and it can order the writes (scale before viewport, because the
+    /// viewport is in logical units and the scale decides the physical size).
+    pub fn begin_frame(&mut self, scale: f32, viewport: Size, theme: Theme) {
+        self.set_scale(scale);
+        self.set_viewport(viewport);
+        self.set_theme(theme);
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
@@ -1935,15 +1957,13 @@ impl UiRuntime {
     /// buffer (measured: 1 341 440 bytes needed, 1 339 344 available).
     #[must_use]
     pub fn painted_size(&self) -> Size {
-        Size::new(
-            self.renderer.pixmap().width() as f32,
-            self.renderer.pixmap().height() as f32,
-        )
+        let (width, height) = self.renderer.size();
+        Size::new(width as f32, height as f32)
     }
 
     /// Straight RGBA pixels of the last painted frame.
     pub fn rgba(&self) -> &[u8] {
-        self.renderer.pixmap().data()
+        self.renderer.pixels()
     }
 }
 

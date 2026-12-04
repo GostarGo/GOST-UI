@@ -50,6 +50,26 @@ fn page(state: &State<AppState>) -> impl Widget {
 
 ## 4. Частые паттерны
 
+### Таблица (DataGrid)
+Виртуализированная таблица: окно строк, колонки с долями ширины, сортировка
+и выбор. Данные — `Rc<Vec<T>>`, грид никогда их не двигает: сортировка —
+перестановка индексов.
+
+```rust
+DataGrid::new(data, 40.0)
+    .column(GridColumn::new("name", "Имя", 2.0, |r: &Row| r.name.clone())
+        .sort_by_text(|r| r.name.clone()))
+    .column(GridColumn::new("value", "Значение", 1.0, |r: &Row| r.value.to_string())
+        .sort_by_number(|r| r.value))
+    .selected(state.selected.get())
+    .on_select(state.select)
+    .on_sort(state.resort)
+```
+
+Числовая колонка обязана объявить `sort_by_number`: сортировка по строке
+ячейки даёт "999" > "2000". Клик по строке отдаёт её data index (identity),
+не позицию на экране.
+
 ### Вкладки (Tabs)
 Полоска заголовков + панель активного. Один таб-стоп, стрелки двигают
 активный, клики выбирают; неактивные панели размонтированы:

@@ -11,13 +11,13 @@ fn main() {
     runtime
         .prepare(render_html_at(&html, Some(&sheet), 1440.0))
         .unwrap();
-    for node in runtime.tree().iter() {
+    for node in runtime.inspect() {
         if node.tag == "main" || node.tag == "aside" {
             println!(
                 "{:?} tag={} rect={:?} style={:?}",
                 node.id, node.tag, node.rect, node.style
             );
-            if let Some(parent) = node.parent.and_then(|id| runtime.tree().get(id)) {
+            if let Some(parent) = node.parent.and_then(|id| runtime.node(id)) {
                 println!(
                     "parent {:?} tag={} rect={:?} display={:?} dir={:?} grow={} basis={:?} width={:?}",
                     parent.id,

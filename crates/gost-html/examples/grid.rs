@@ -9,7 +9,7 @@ fn main() {
     let mut rt = UiRuntime::new(Size::new(1440.0, 900.0), Theme::dark());
     rt.prepare(render_html_at(&html, Some(&sheet), 1440.0))
         .unwrap();
-    for n in rt.tree().iter() {
+    for n in rt.inspect() {
         if !n.style.grid_columns.is_empty() {
             println!(
                 "{:?} rect={:?} cols={:?} gap={}",
