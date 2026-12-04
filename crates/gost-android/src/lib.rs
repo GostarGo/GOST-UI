@@ -10,7 +10,11 @@
 //! the release job needs ONE artifact target to name. The empty Android
 //! archives shipped in alpha.13 exist precisely because nobody named one.
 
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`, and only because of one FFI symbol: edition 2024
+// requires `#[unsafe(no_mangle)]` on the entry point android-activity resolves
+// by name, and `forbid` cannot be lifted for a single item. The allow below is
+// scoped to that item; nothing else in this crate may use `unsafe`.
+#![deny(unsafe_code)]
 
 #[cfg(target_os = "android")]
 mod android {
@@ -48,7 +52,8 @@ mod android {
         }
     }
 
-    #[no_mangle]
+    #[allow(unsafe_code)]
+    #[unsafe(no_mangle)]
     fn android_main(app: winit::platform::android::activity::AndroidApp) {
         if let Err(error) = gost_platform::run_android(Demo::default(), app) {
             eprintln!("gost-android: {error}");

@@ -18,35 +18,34 @@ use std::time::{Duration, Instant};
 
 use atspi::AccessibilityConnection;
 
-/// Runs the query on the AT-SPI bus and returns the names of every node with
-/// the given role, or an error worth printing.
+/// Finds our control in whatever the accessibility bus publishes.
+///
+/// Discovery is by CONTENT, not by application name: every application on the
+/// bus reports an empty `name` here (measured: ~300 of them, all ""), so
+/// matching on the process name finds nothing. What cannot lie is the control
+/// we are looking for — a button labelled "Click me" only exists in our tree.
 fn collect_roles(deadline: Instant) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
     let connection = zbus::block_on(AccessibilityConnection::new())?;
-    let mut found = Vec::new();
+    let mut seen_apps = 0usize;
     while Instant::now() < deadline {
-        found.clear();
         let registry = zbus::block_on(connection.root_accessible_on_registry())?;
         let apps = zbus::block_on(registry.get_children())?;
+        seen_apps = apps.len();
         for app_ref in apps {
             let app_path = app_ref.path().to_owned();
-            let app = zbus::block_on(
-                atspi::proxy::accessible::AccessibleProxy::builder(connection.connection())
-                    .path(app_path.clone())?
-                    .build(),
-            )?;
-            // Only our own application, by its title.
-            let app_name = zbus::block_on(app.name()).unwrap_or_default();
-            if !app_name.contains("GOST") {
-                continue;
-            }
+            let mut found = Vec::new();
+            // A malformed or huge third-party tree must not hang the test.
             walk(&connection, &app_path, &mut found, 0)?;
-        }
-        if !found.is_empty() {
-            return Ok(found);
+            if found.iter().any(|(_, name)| name.contains("Click me")) {
+                return Ok(found);
+            }
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Ok(found)
+    if std::env::var("ATSPI_E2E_DEBUG").is_ok() {
+        eprintln!("atspi e2e: walked {seen_apps} application trees, no match");
+    }
+    Ok(Vec::new())
 }
 
 /// Depth-first walk of the published tree, collecting (role, name) pairs.
@@ -132,7 +131,13 @@ fn a_real_at_client_sees_our_controls() {
             // that looks like a pass is exactly the vacuous green this repo
             // keeps hunting, so CI sets `ATSPI_E2E_REQUIRE=1` and the test
             // fails there unless the bus really answered.
-            if std::env::var("ATSPI_E2E_REQUIRE").is_ok() {
+            // Not `is_ok()`: the script sets the variable to 0 for a lenient
+            // local run, and checking presence alone made "0" strict — which
+            // is how the very first version of this check was wrong.
+            let strict = std::env::var("ATSPI_E2E_REQUIRE")
+                .map(|value| value != "0" && !value.is_empty())
+                .unwrap_or(false);
+            if strict {
                 panic!(
                     "ATSPI_E2E_REQUIRE=1 but the accessibility bus was not \
                      reachable: {error}. The CI job must provide dbus and \

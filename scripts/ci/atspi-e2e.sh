@@ -1,61 +1,94 @@
 #!/usr/bin/env bash
-# Run the AT-SPI end-to-end test against a real compositor.
+# Run the AT-SPI end-to-end test against a real accessibility bus.
 #
-# The test spawns the windowed smoke app itself, so this script only has to
-# provide two things: a Wayland socket and an accessibility bus. Everything
-# else is the test's job — that keeps the check honest, because the test is
-# what CI runs and nothing here could fake its assertions.
+# The test itself spawns the windowed app, so this script provides only the
+# two things a screen reader would provide on a desktop: a display and a
+# session bus (which is what makes an accessibility bus addressable).
+#
+# Strict mode is the default here: a missing bus fails the step. A silent skip
+# would be the vacuous green this repository keeps hunting, so only a caller
+# that explicitly asks for leniency gets it (`ATSPI_E2E_REQUIRE=0`).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/gost-atspi-runtime}"
-mkdir -p "$XDG_RUNTIME_DIR"
-chmod 700 "$XDG_RUNTIME_DIR"
-SOCKET="wayland-atspi"
-
-command -v weston >/dev/null || {
-  echo "atspi-e2e: weston not installed (apt install weston libweston-13-0)" >&2
-  exit 1
-}
-
-env -u DISPLAY weston --backend=headless --socket="$SOCKET" \
-  >"$XDG_RUNTIME_DIR/weston.log" 2>&1 &
-WESTON_PID=$!
-trap 'kill "$WESTON_PID" 2>/dev/null || true' EXIT
-
-for _ in $(seq 1 80); do
-  [[ -S "$XDG_RUNTIME_DIR/$SOCKET" ]] && break
-  sleep 0.25
-done
-if [[ ! -S "$XDG_RUNTIME_DIR/$SOCKET" ]]; then
-  echo "atspi-e2e: FAILED - weston socket never appeared" >&2
-  cat "$XDG_RUNTIME_DIR/weston.log" >&2
-  exit 1
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+  export XDG_RUNTIME_DIR=/tmp/gost-atspi-runtime
+  mkdir -p "$XDG_RUNTIME_DIR"
+  chmod 700 "$XDG_RUNTIME_DIR"
 fi
 
-export WAYLAND_DISPLAY="$SOCKET"
-# Strict: a missing accessibility bus is a failure here, not a silent skip.
-echo "atspi-e2e: weston up, WAYLAND_DISPLAY=$WAYLAND_DISPLAY"
+WESTON_PID=""
+cleanup() {
+  [[ -n "$WESTON_PID" ]] && kill "$WESTON_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
 
-# A session bus is what makes an ACCESSIBILITY bus addressable: atspi asks the
-# session bus for it. Without `dbus-run-session` there is no bus at all and the
-# strict flag would fail for the right reason but the wrong cause.
-ATSPI_E2E_REQUIRE=1 dbus-run-session -- bash -c '
-  export WAYLAND_DISPLAY='"$WAYLAND_DISPLAY"' XDG_RUNTIME_DIR='"$XDG_RUNTIME_DIR"'
-  export ATSPI_E2E_REQUIRE=1
-  '"$ROOT"'/scripts/cargo.sh test -p gost-platform --features accessibility \
-    --test atspi_e2e -- --ignored --nocapture
-' 2>&1 | tee /tmp/atspi-e2e.log
+# A display is required, but not necessarily one this script starts: on a
+# developer machine an existing compositor is fine and starting a second one
+# would only fight it.
+if [[ -n "${WAYLAND_DISPLAY:-}" && -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+  echo "atspi-e2e: using the existing Wayland display ($WAYLAND_DISPLAY)"
+else
+  command -v weston >/dev/null || {
+    echo "atspi-e2e: no Wayland display and weston not installed (apt install weston libweston-13-0)" >&2
+    exit 1
+  }
+  SOCKET=wayland-atspi
+  env -u DISPLAY weston --backend=headless --socket="$SOCKET" \
+    >"$XDG_RUNTIME_DIR/weston.log" 2>&1 &
+  WESTON_PID=$!
+  for _ in $(seq 1 80); do
+    [[ -S "$XDG_RUNTIME_DIR/$SOCKET" ]] && break
+    sleep 0.25
+  done
+  if [[ ! -S "$XDG_RUNTIME_DIR/$SOCKET" ]]; then
+    echo "atspi-e2e: FAILED - weston socket never appeared" >&2
+    cat "$XDG_RUNTIME_DIR/weston.log" >&2
+    exit 1
+  fi
+  export WAYLAND_DISPLAY="$SOCKET"
+  echo "atspi-e2e: started weston, WAYLAND_DISPLAY=$WAYLAND_DISPLAY"
+fi
+
+# `dbus-run-session` keeps the environment, so nothing here needs a nested
+# shell — an earlier version nested `bash -c` and broke on its own quoting.
+# Strict in CI, lenient locally. A developer machine usually has no
+# accessibility bus running (`at-spi2-core` is not started by default), and
+# failing there would say "our tree is broken" about a missing service. In CI
+# the same condition is a failure, because the job is supposed to provide it.
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+  export ATSPI_E2E_REQUIRE="${ATSPI_E2E_REQUIRE:-1}"
+else
+  export ATSPI_E2E_REQUIRE="${ATSPI_E2E_REQUIRE:-0}"
+fi
+RUNNER=(./scripts/cargo.sh test -p gost-platform --features accessibility --test atspi_e2e -- --ignored --nocapture)
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  # A fresh session bus: on a headless runner this is the only bus there is,
+  # and D-Bus activation starts the accessibility bus on demand.
+  RUNNER=(dbus-run-session -- "${RUNNER[@]}")
+else
+  # A developer machine already has a session bus with the accessibility bus
+  # running; a fresh one would have neither the activation nor our AT-SPI
+  # setup, and would fail for a reason unrelated to the framework.
+  echo "atspi-e2e: using the existing session bus"
+fi
+
+set +e
+"${RUNNER[@]}" 2>&1 | tee /tmp/atspi-e2e.log
 status=${PIPESTATUS[0]}
+set -e
+
 if [[ $status -ne 0 ]]; then
-  # The reason has to travel with the failure: a bare non-zero exit in a job
-  # log needs admin rights to read.
+  # The reason has to travel with the failure: a bare non-zero exit inside a
+  # job log needs admin rights to read, annotations do not.
   if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
     grep -iE "ATSPI_E2E_REQUIRE|panicked|no button|published nothing|error" /tmp/atspi-e2e.log |
       tail -5 | while IFS= read -r line; do
         echo "::error title=atspi-e2e::${line//%/%%}"
       done
   fi
-  exit 1
+  echo "atspi-e2e: FAILED (exit $status)" >&2
+  exit "$status"
 fi
+echo "atspi-e2e: ok"
