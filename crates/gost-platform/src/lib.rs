@@ -116,6 +116,15 @@ fn spawn_file_dialog(slot: Arc<Mutex<Option<Option<std::path::PathBuf>>>>, filte
     });
 }
 
+/// Default window geometry. Phone-sized on mobile (the framework's reference
+/// device for density and safe areas), desktop-sized elsewhere. Named because
+/// the same three numbers appeared in four places — the constructor, the
+/// Android path and the window attributes — and a change to one silently
+/// disagreed with the others.
+const PHONE_SIZE: (f32, f32) = (393.0, 852.0);
+const DESKTOP_SIZE: (f32, f32) = (1280.0, 900.0);
+const MIN_SIZE: (f32, f32) = (393.0, 600.0);
+
 pub trait PlatformApp {
     fn theme(&self) -> Theme;
     fn view(&self, theme: &Theme, size: Size) -> Element;
@@ -515,7 +524,7 @@ fn build_accesskit_update(runtime: &UiRuntime) -> TreeUpdate {
 impl<A: PlatformApp> Handler<A> {
     fn new(app: A, prefer_gpu: bool) -> Self {
         let theme = app.theme();
-        let runtime = UiRuntime::new(Size::new(393.0, 852.0), theme);
+        let runtime = UiRuntime::new(Size::new(PHONE_SIZE.0, PHONE_SIZE.1), theme);
         Self {
             app,
             runtime,
@@ -581,7 +590,7 @@ impl<A: PlatformApp> Handler<A> {
     fn create_presenter(window: Arc<Window>, _prefer_gpu: bool) -> Presenter {
         #[cfg(feature = "gpu")]
         if _prefer_gpu {
-            let size = Size::new(393.0, 852.0);
+            let size = Size::new(PHONE_SIZE.0, PHONE_SIZE.1);
             match GpuPresenter::new(Arc::clone(&window), size) {
                 Ok(presenter) => return Presenter::Gpu(Box::new(presenter)),
                 Err(error) => eprintln!("gpu unavailable, falling back to CPU: {error}"),
@@ -871,13 +880,13 @@ impl<A: PlatformApp> ApplicationHandler for Handler<A> {
             return;
         }
         #[cfg(target_os = "android")]
-        let (initial_width, initial_height, resizable) = (393.0, 852.0, false);
+        let (initial_width, initial_height, resizable) = (PHONE_SIZE.0, PHONE_SIZE.1, false);
         #[cfg(not(target_os = "android"))]
-        let (initial_width, initial_height, resizable) = (1280.0, 900.0, true);
+        let (initial_width, initial_height, resizable) = (DESKTOP_SIZE.0, DESKTOP_SIZE.1, true);
         let attributes = Window::default_attributes()
             .with_title("GOST UI")
             .with_inner_size(LogicalSize::new(initial_width, initial_height))
-            .with_min_inner_size(LogicalSize::new(393.0, 600.0))
+            .with_min_inner_size(LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1))
             .with_resizable(resizable)
             .with_transparent(false);
         // Created hidden, shown below once the presenter and the AccessKit

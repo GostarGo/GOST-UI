@@ -75,7 +75,7 @@ impl Widget for ListRow {
             .height(64.0)
             .padding_xy(9.0, 9.0)
             .background(theme.colors.inset)
-            .radius(18.0);
+            .radius(theme.radii.lg);
         if self.selected {
             row = row
                 .border(Border::new(1.0, theme.colors.accent.with_alpha(80)))

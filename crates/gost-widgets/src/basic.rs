@@ -190,7 +190,7 @@ impl Widget for Button {
             ButtonVariant::Ghost => (Color::TRANSPARENT, theme.colors.accent),
             ButtonVariant::Danger => (theme.colors.danger, Color::WHITE),
         };
-        let text = TextStyle::new(13.0)
+        let text = TextStyle::new(theme.typography.body)
             .weight(Weight::Semibold)
             .color(foreground);
         let mut element = Element::new("button")
@@ -200,7 +200,7 @@ impl Widget for Button {
                     .padding_xy(15.0, 0.0)
                     .align(Align::Center)
                     .justify(Justify::Center)
-                    .gap(8.0)
+                    .gap(theme.spacing.sm)
                     .background(background)
                     .radius(self.radius),
             )
@@ -305,7 +305,7 @@ impl Widget for SectionLabel {
             .width_full()
             .padding_left(4.0)
             .font(
-                TextStyle::new(10.0)
+                TextStyle::new(theme.typography.caption)
                     .weight(Weight::Bold)
                     .letter_spacing(1.6)
                     .color(theme.colors.dim),

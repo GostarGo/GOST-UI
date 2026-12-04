@@ -15,6 +15,23 @@ pub mod state;
 use std::path::Path;
 use std::rc::Rc;
 
+/// Focus ring geometry. Not theme tokens on purpose: a focus indicator is an
+/// accessibility affordance with a minimum legibility, not a styling choice —
+/// a theme that could shrink it to nothing would be a theme that breaks
+/// keyboard users.
+const FOCUS_RING_OFFSET: f32 = 3.0;
+const FOCUS_RING_WIDTH: f32 = 2.0;
+
+/// Caret geometry: a 2 px bar, clamped to a readable height inside the line.
+const CARET_WIDTH: f32 = 2.0;
+const CARET_MIN_HEIGHT: f32 = 12.0;
+const CARET_MAX_HEIGHT: f32 = 24.0;
+
+/// Damage is expanded by this much: antialiased edges and shadow falloff live
+/// just outside the reported rect, and culling must use the same margin or the
+/// frame loses a seam the mask kept.
+const DAMAGE_MARGIN: f32 = 8.0;
+
 use gost_core::geometry::{Point, Size};
 use gost_core::node::UiTree;
 use gost_core::{Element, EventFlow, InputEvent, LayoutEngine, NodeId, Theme};
@@ -825,10 +842,10 @@ impl UiRuntime {
                 .and_then(|node| self.tree.painted_rect(node.id))
         {
             let ring = gost_core::Rect::new(
-                rect.x - 3.0,
-                rect.y - 3.0,
-                rect.width + 6.0,
-                rect.height + 6.0,
+                rect.x - FOCUS_RING_OFFSET,
+                rect.y - FOCUS_RING_OFFSET,
+                rect.width + FOCUS_RING_OFFSET * 2.0,
+                rect.height + FOCUS_RING_OFFSET * 2.0,
             );
             // The ring follows the shape it surrounds. A fixed 7.0 was baked
             // in, so a square button got a rounded ring and a pill-shaped one
@@ -849,13 +866,16 @@ impl UiRuntime {
                             .map(|node| node.style.radius)
                             .unwrap_or_default();
                         gost_core::Corners {
-                            top_left: source.top_left + 3.0,
-                            top_right: source.top_right + 3.0,
-                            bottom_right: source.bottom_right + 3.0,
-                            bottom_left: source.bottom_left + 3.0,
+                            top_left: source.top_left + FOCUS_RING_OFFSET,
+                            top_right: source.top_right + FOCUS_RING_OFFSET,
+                            bottom_right: source.bottom_right + FOCUS_RING_OFFSET,
+                            bottom_left: source.bottom_left + FOCUS_RING_OFFSET,
                         }
                     },
-                    border: gost_core::paint::Border::new(2.0, self.theme.colors.accent),
+                    border: gost_core::paint::Border::new(
+                        FOCUS_RING_WIDTH,
+                        self.theme.colors.accent,
+                    ),
                     opacity: 1.0,
                 },
                 id,
@@ -892,11 +912,11 @@ impl UiRuntime {
                 .glyph_offset_for_char(&text, &style, index, Some(rect.width))
                 .map(|(_, x)| x)
                 .unwrap_or(0.0);
-            let height = rect.height.clamp(12.0, 24.0);
+            let height = rect.height.clamp(CARET_MIN_HEIGHT, CARET_MAX_HEIGHT);
             let line = gost_core::Rect::new(
                 rect.x + offset + 1.0,
                 rect.y + (rect.height - height) * 0.5,
-                2.0,
+                CARET_WIDTH,
                 height,
             );
             self.scene.push_for_node(
@@ -942,7 +962,7 @@ impl UiRuntime {
         // Antialiased edges and shadow falloff live just outside the reported
         // damage rect, so the mask gets a margin. Culling must use the same
         // expanded region or the frame loses a seam that the mask kept.
-        const MARGIN: f32 = 8.0;
+        const MARGIN: f32 = DAMAGE_MARGIN;
         let clip_rect = match damage {
             Damage::Rect(rect) => gost_core::Rect::new(
                 (rect.x - MARGIN) * self.scale,

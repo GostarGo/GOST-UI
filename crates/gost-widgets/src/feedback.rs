@@ -38,7 +38,7 @@ impl Widget for Toast {
             .child(
                 Element::new("toast-dot")
                     .size(8.0, 8.0)
-                    .radius(999.0)
+                    .radius(theme.radii.full)
                     .background(theme.color(self.tone)),
             )
             .child(
@@ -104,7 +104,7 @@ impl Widget for Spinner {
     fn build(&self, theme: &Theme) -> Element {
         Element::new("spinner")
             .size(self.size, self.size)
-            .radius(999.0)
+            .radius(theme.radii.full)
             .border(Border::new(2.0, theme.colors.accent.with_alpha(60)))
             .child(
                 Element::new("spinner-arc")
@@ -112,7 +112,7 @@ impl Widget for Spinner {
                     .left(-2.0)
                     .top(-2.0)
                     .size(self.size, self.size)
-                    .radius(999.0)
+                    .radius(theme.radii.full)
                     .border(Border::new(2.0, theme.colors.accent)),
             )
     }
@@ -149,7 +149,7 @@ impl Widget for Badge {
             .child(
                 Element::new("badge-text")
                     .font(
-                        TextStyle::new(10.0)
+                        TextStyle::new(theme.typography.caption)
                             .weight(Weight::Bold)
                             .color(theme.color(self.tone)),
                     )

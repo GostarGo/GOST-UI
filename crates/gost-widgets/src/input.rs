@@ -186,7 +186,7 @@ impl Widget for Toggle {
                     .left(knob_left)
                     .top(3.0)
                     .size(20.0, 20.0)
-                    .radius(999.0)
+                    .radius(theme.radii.full)
                     .background(Color::WHITE),
             );
         if let Some(handler) = &self.on_change {
@@ -204,7 +204,7 @@ impl Widget for Toggle {
             .row()
             .align(Align::Center)
             .justify(Justify::Between)
-            .gap(16.0)
+            .gap(theme.spacing.lg)
             .height(48.0)
             .child(
                 Element::new("toggle-label")
@@ -347,7 +347,7 @@ impl Widget for Radio {
     fn build(&self, theme: &Theme) -> Element {
         let mut dot = Element::new("radio-circle")
             .size(22.0, 22.0)
-            .radius(999.0)
+            .radius(theme.radii.full)
             .border(Border::new(1.5, theme.colors.stroke));
         if self.selected {
             dot = dot
@@ -505,7 +505,7 @@ impl Widget for Segmented {
                 .justify(Justify::Center)
                 .label(label.clone())
                 .font(
-                    TextStyle::new(13.0)
+                    TextStyle::new(theme.typography.body)
                         .weight(Weight::Medium)
                         .color(if is_selected {
                             Color::WHITE
@@ -598,7 +598,7 @@ impl Widget for Slider {
                     .left_pct((ratio * 100.0).min(97.0))
                     .top(-6.0)
                     .size(16.0, 16.0)
-                    .radius(999.0)
+                    .radius(theme.radii.full)
                     .background(theme.colors.accent)
                     .shadow(Shadow::new(
                         0.0,

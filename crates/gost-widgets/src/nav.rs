@@ -60,7 +60,7 @@ impl Widget for AppBar {
             .row()
             .align(Align::Center)
             .justify(Justify::Between)
-            .gap(12.0);
+            .gap(theme.spacing.md);
         let mut left = Element::new("app-bar-left")
             .row()
             .align(Align::Center)
@@ -73,7 +73,7 @@ impl Widget for AppBar {
         left = left.child(
             Element::new("app-bar-title")
                 .font(
-                    TextStyle::new(20.0)
+                    TextStyle::new(theme.typography.title)
                         .weight(Weight::Bold)
                         .color(theme.colors.text),
                 )
@@ -93,7 +93,7 @@ impl Widget for AppBar {
                     .child(
                         Element::new("app-bar-status-text")
                             .font(
-                                TextStyle::new(10.0)
+                                TextStyle::new(theme.typography.caption)
                                     .weight(Weight::Bold)
                                     .color(theme.color(*token)),
                             )
@@ -108,7 +108,7 @@ impl Widget for AppBar {
         let mut bar = Element::new("app-bar")
             .width_full()
             .column()
-            .gap(4.0)
+            .gap(theme.spacing.xs)
             .child(head);
         if let Some(subtitle) = &self.subtitle {
             bar = bar.child(
@@ -230,7 +230,11 @@ impl Widget for BottomNav {
                 ))
                 .child(
                     Element::new("nav-label")
-                        .font(TextStyle::new(10.0).weight(Weight::Semibold).color(color))
+                        .font(
+                            TextStyle::new(theme.typography.caption)
+                                .weight(Weight::Semibold)
+                                .color(color),
+                        )
                         .label(item.label.clone())
                         .nowrap(),
                 );
@@ -298,7 +302,7 @@ impl Widget for Dialog {
             .gap(0.0)
             .padding(22.0)
             .background(theme.colors.bg)
-            .radius(24.0)
+            .radius(theme.radii.xl)
             .shadow(Shadow::new(0.0, 30.0, 80.0, Color::rgba(0, 0, 0, 128)))
             .child(
                 Element::new("dialog-title")
@@ -330,7 +334,7 @@ impl Widget for Dialog {
             let mut actions = Element::new("dialog-actions")
                 .width_full()
                 .row()
-                .gap(8.0)
+                .gap(theme.spacing.sm)
                 .padding_top(18.0);
             for action in &self.actions {
                 actions = actions.child(action.build(theme));
@@ -464,7 +468,7 @@ impl Widget for Tabs {
                 .justify(Justify::Center)
                 .label(title.clone())
                 .font(
-                    TextStyle::new(13.0)
+                    TextStyle::new(theme.typography.body)
                         .weight(Weight::Medium)
                         .color(if is_active {
                             theme.colors.accent
