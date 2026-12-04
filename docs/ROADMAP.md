@@ -92,9 +92,11 @@ RSS 46 МБ относится к сценарию на 10 000 строк, а н
 - [x] AccessKit native (feature `accessibility`);
 - [x] ARIA-мост в `gost-html` (alpha.31): `role`, `aria-label`,
       `aria-hidden`, `aria-disabled`, `aria-selected/checked/pressed`;
-- [~] screen reader: AT-SPI e2e-тест написан и вшит в CI (реальный клиент
-      читает опубликованное дерево); локально шины нет, поэтому строгий
-      прогон живёт только в CI.
+- [~] screen reader: AT-SPI e2e написан (`tests/atspi_e2e.rs` +
+      `scripts/ci/atspi-e2e.sh`), но **не проходит**: дерево не публикуется
+      даже после регистрации клиента как слушателя. Из блокирующей матрицы CI
+      убран осознанно (alpha.38), дефект открыт; для доведения нужен запуск в
+      окружении с настоящим AT-SPI или отладка по CI.
 
 **Приёмка:** смешанный текст RU/EN/AR ✗ (нет bidi и нет арабского шрифта);
 VoiceOver/NVDA/Orca ✗ (в CI только логический снимок AccessKit-дерева).
