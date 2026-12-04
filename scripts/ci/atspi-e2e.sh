@@ -82,11 +82,21 @@ set -e
 if [[ $status -ne 0 ]]; then
   # The reason has to travel with the failure: a bare non-zero exit inside a
   # job log needs admin rights to read, annotations do not.
-  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    grep -iE "ATSPI_E2E_REQUIRE|panicked|no button|published nothing|error" /tmp/atspi-e2e.log |
-      tail -5 | while IFS= read -r line; do
-        echo "::error title=atspi-e2e::${line//%/%%}"
-      done
+  # `grep` returns 1 when nothing matches and 2 when the file is unreadable;
+  # under `set -e` either one killed this block and the script exited 2 with no
+  # annotation at all — the failure explaining itself is the whole point of
+  # this code, so it must not be able to fail.
+  if [[ -n "${GITHUB_ACTIONS:-}" && -r /tmp/atspi-e2e.log ]]; then
+    set +e
+    matches=$(grep -iE "ATSPI_E2E_REQUIRE|panicked|no button|published nothing|error" \
+      /tmp/atspi-e2e.log | tail -5)
+    if [[ -z "$matches" ]]; then
+      matches=$(tail -5 /tmp/atspi-e2e.log)
+    fi
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && echo "::error title=atspi-e2e::${line//%/%%}"
+    done <<< "$matches"
+    set -e
   fi
   echo "atspi-e2e: FAILED (exit $status)" >&2
   exit "$status"
