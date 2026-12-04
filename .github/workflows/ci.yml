@@ -349,7 +349,7 @@ jobs:
           set +e
           set -o pipefail
           cargo check --workspace --target ${{ matrix.target }} \
-            --features gost-platform/gpu,gost-platform/gles,gost-platform/game-activity,gost-platform/accessibility \
+            --features gost-platform/gpu,gost-platform/gles,gost-platform/game-activity,gost-platform/accessibility,gost-ui/gpu \
             2>&1 | tee /tmp/android-check.log
           status=${PIPESTATUS[0]}
           if [[ $status -ne 0 ]]; then
@@ -380,8 +380,19 @@ jobs:
       # wasm target here (read-only toolchain), so this job is the gate.
       - name: Check the web example for wasm
         run: |
+          set +e
           cargo check -p gost-platform --target wasm32-unknown-unknown \
-            --features web --example web
+            --features web --example web 2>&1 | tee /tmp/wasm-check.log
+          status=${PIPESTATUS[0]}
+          if [[ $status -ne 0 ]]; then
+            # Annotations are readable without repository admin rights; job
+            # logs are not. Same reason as the Android step.
+            grep -E "^error|panicked|failed to|cannot find" /tmp/wasm-check.log | head -8 | \
+              while IFS= read -r line; do
+                echo "::error title=wasm::${line//%/%%}"
+              done
+          fi
+          exit $status
       # `wasm-bindgen` is what actually produces something a browser can load;
       # a cdylib that assembles but cannot be bound is not a runnable demo.
       - name: Build the cdylib

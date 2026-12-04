@@ -24,12 +24,6 @@ accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 
 [dev-dependencies]
-# Only the AT-SPI end-to-end test needs a client; it is Linux-only and the
-# test skips without a session bus.
-atspi = "0.29"
-# The e2e test drives zbus's blocking helper; re-exported by atspi only with
-# its `zbus` feature on, so it is named directly.
-zbus = "5"
 gost-widgets.workspace = true
 
 [features]
@@ -73,3 +67,12 @@ required-features = ["web"]
 [[example]]
 name = "smoke"
 path = "examples/smoke.rs"
+
+# AT-SPI end-to-end test: Linux only, and test-only. Examples link
+# dev-dependencies, so an unconditional entry here broke the wasm example build
+# — the cfg has to be on the table, not on the test file.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+atspi = "0.29"
+# zbus's blocking helper drives the test; atspi re-exports zbus only with its
+# own feature on, so it is named directly.
+zbus = "5"
