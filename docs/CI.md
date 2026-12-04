@@ -137,7 +137,7 @@ PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
 | Не покрыто | Причина | Что для этого нужно |
 |---|---|---|
 | Android-эмулятор | APK-каркаса нет: `run_android` есть, упаковки нет | `platform/android/`: Gradle + GameActivity + `cargo-ndk`, затем `adb`/screenshot-ассерты |
-| Android-артефакт в релизе | `gost-ui` — rlib: `.so` не производится; пустые архивы публиковались до alpha.15, job убран | cdylib-крейт с JNI-точками входа, затем вернуть job в release.yml |
+| Android: запуск на устройстве | `gost-android` — cdylib с `ANativeActivity_onCreate`, артефакт публикуется; эмулятора в CI нет | Gradle-каркас + `adb`/screenshot-ассерты |
 | iOS Simulator | нет `.xcodeproj` и UIKit-обёртки surface | scaffold + `xcodebuild -destination "platform=iOS Simulator"` |
 | POS / DRM / fbdev | бэкенд не реализован | self-hosted раннер с железом |
 | Web/wasm в браузере | сборка и артефакт проверяются джобом `WASM · wasm32-unknown-unknown`, но headless-браузера нет | добавить прогон wasm-bindgen-test в headless Chrome/Firefox |

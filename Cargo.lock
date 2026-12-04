@@ -370,6 +370,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c77886257be21c9cd89a4ae7e64860c6f0eefca799bb79127913052bd0eefb3d"
 dependencies = [
  "atspi-common",
+ "atspi-connection",
  "atspi-proxies",
 ]
 
@@ -387,6 +388,18 @@ dependencies = [
  "zbus-lockstep-macros",
  "zbus_names",
  "zvariant",
+]
+
+[[package]]
+name = "atspi-connection"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43b28a59b7c709ce0f1196405e6eacee35424dad07b4b005c0f9e417d8c2116f"
+dependencies = [
+ "atspi-common",
+ "atspi-proxies",
+ "futures-lite",
+ "zbus",
 ]
 
 [[package]]
@@ -968,22 +981,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "gost-android"
+version = "2.0.0-alpha.31"
+dependencies = [
+ "gost-core",
+ "gost-platform",
+ "gost-widgets",
+ "winit",
+]
+
+[[package]]
 name = "gost-core"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "taffy",
 ]
 
 [[package]]
 name = "gost-css"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "gost-core",
 ]
 
 [[package]]
 name = "gost-html"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "gost-core",
  "gost-css",
@@ -992,10 +1015,11 @@ dependencies = [
 
 [[package]]
 name = "gost-platform"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "accesskit",
  "accesskit_winit",
+ "atspi",
  "gost-core",
  "gost-render-gpu",
  "gost-runtime",
@@ -1006,18 +1030,19 @@ dependencies = [
  "web-sys",
  "web-time",
  "winit",
+ "zbus",
 ]
 
 [[package]]
 name = "gost-render"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "gost-core",
 ]
 
 [[package]]
 name = "gost-render-cpu"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "gost-core",
  "gost-render",
@@ -1027,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "gost-render-gpu"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "bytemuck",
  "gost-core",
@@ -1042,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "gost-runtime"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "gost-core",
  "gost-render",
@@ -1053,7 +1078,7 @@ dependencies = [
 
 [[package]]
 name = "gost-text"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "ab_glyph",
  "gost-core",
@@ -1062,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "gost-ui"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "gost-core",
  "gost-platform",
@@ -1075,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "gost-widgets"
-version = "2.0.0-alpha.29"
+version = "2.0.0-alpha.31"
 dependencies = [
  "gost-core",
 ]
@@ -2729,6 +2754,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
+ "getrandom 0.4.3",
  "js-sys",
  "serde_core",
  "wasm-bindgen",

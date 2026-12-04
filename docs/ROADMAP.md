@@ -90,18 +90,21 @@ RSS 46 МБ относится к сценарию на 10 000 строк, а н
       (`--ignored` тест с DroidKufi), но в поставке один Inter: латиница,
       кириллица, греческий. Остальное — `.notdef`;
 - [x] AccessKit native (feature `accessibility`);
-- [ ] ARIA web — **не начато** (в `gost-html` атрибутов ARIA нет);
-- [ ] screen reader проверка ролей/фокуса — **не начато**.
+- [x] ARIA-мост в `gost-html` (alpha.31): `role`, `aria-label`,
+      `aria-hidden`, `aria-disabled`, `aria-selected/checked/pressed`;
+- [~] screen reader: AT-SPI e2e-тест написан и вшит в CI (реальный клиент
+      читает опубликованное дерево); локально шины нет, поэтому строгий
+      прогон живёт только в CI.
 
 **Приёмка:** смешанный текст RU/EN/AR ✗ (нет bidi и нет арабского шрифта);
 VoiceOver/NVDA/Orca ✗ (в CI только логический снимок AccessKit-дерева).
 
 ## P5 — мобильные и POS (6–10 недель)
 
-- [ ] Android: сборка в CI есть (`android-build`: winit + wgpu Vulkan/GLES,
-      NDK), но IME/back на устройстве **не проверялись**; артефакта в релизе
-      нет — `gost-ui` это rlib, usable `.so` требует cdylib + JNI (до alpha.15
-      release.yml публиковал пустые архивы, job убран);
+- [~] Android: сборка в CI есть, **артефакт вернулся** — `gost-android`
+      (cdylib, `android_main` + GameActivity) собирается под три ABI и
+      публикуется в релизе (alpha.31); IME/back/демо на устройстве
+      **не проверялись** — нужен эмулятор или телефон;
 - [ ] iOS: сборка в CI есть, Metal surface собирается, safe-area **не
       проверялся**;
 - [ ] POS: Linux fbdev/DRM + CPU/GLES, evdev, сканер ШК;

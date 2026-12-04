@@ -205,13 +205,26 @@ jobs:
       - name: Install Weston and software Vulkan
         run: |
           sudo apt-get update
+          # `at-spi2-core` is what publishes an accessibility bus; without it
+          # the AT-SPI end-to-end step below cannot prove anything.
           sudo apt-get install -y --no-install-recommends \
             weston mesa-vulkan-drivers libvulkan1 libxkbcommon0 dbus-x11 \
-            libwayland-client0 libwayland-cursor0
+            libwayland-client0 libwayland-cursor0 at-spi2-core python3-gi
       - name: CPU presenter on Wayland
         run: ./scripts/ci/wayland-headless.sh cpu
       - name: GPU presenter (Vulkan) on Wayland
         run: ./scripts/ci/wayland-headless.sh gpu
+      # The only check that runs a REAL assistive-technology client: every
+      # other a11y test inspects our own snapshot, which cannot prove the OS
+      # bridge publishes it. Strict mode: a missing bus fails the step instead
+      # of quietly skipping, because a silent skip here is the vacuous green
+      # this repository keeps hunting.
+      - name: AT-SPI end to end (real client reads the published tree)
+        run: |
+          # Build first: `cargo test` below must not race the timeout of a
+          # cold build while weston is already running.
+          ./scripts/cargo.sh build -p gost-platform --features accessibility --example smoke
+          ./scripts/ci/atspi-e2e.sh'
       - name: Dump compositor log on failure
         if: failure()
         run: cat "${XDG_RUNTIME_DIR:-/tmp/gost-wayland-runtime}/weston.log" || true

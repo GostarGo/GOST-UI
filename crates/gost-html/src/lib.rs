@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aria;
+
+pub use aria::{apply as apply_aria, aria_true, role_from_html};
 use std::collections::HashMap;
 
 use gost_core::{Element, IconData, IconShape, PathCommand, PathData, Point, Role, Size};
@@ -449,7 +452,9 @@ fn convert(node: &HtmlNode) -> Option<Element> {
     if let Some(style) = node.attrs.get("style") {
         let _ = gost_css::apply_inline(&mut element, style);
     }
-    Some(element)
+    // ARIA last: an explicit role wins over the tag, and a hidden node drops
+    // the subtree entirely.
+    aria::apply(&node.attrs, element)
 }
 
 #[cfg(test)]

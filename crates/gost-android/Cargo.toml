@@ -1,0 +1,21 @@
+[package]
+name = "gost-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Android cdylib entry point for GOST UI: the .so a GameActivity app links against."
+
+[lib]
+# `cdylib` is the whole point: without it `cargo build` produces an rlib, and
+# the release job shipped empty archives for three releases because nothing
+# said so (CHANGELOG alpha.15).
+crate-type = ["cdylib"]
+
+# Every dependency is Android-only: on the host this crate is an empty lib so
+# workspace-wide `--all-targets` gates do not try to link a mobile entry point.
+[target.'cfg(target_os = "android")'.dependencies]
+gost-platform = { workspace = true, features = ["gpu", "gles", "game-activity", "accessibility"] }
+gost-widgets.workspace = true
+gost-core.workspace = true
+winit = { workspace = true, features = ["android-game-activity"] }

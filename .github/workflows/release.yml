@@ -58,6 +58,60 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.tar.gz
 
+  android:
+    name: Build · Android (${{ matrix.target }})
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Locate the NDK
+        run: |
+          NDK="${ANDROID_NDK_HOME:-}"
+          [[ -n "$NDK" && -d "$NDK" ]] || NDK="${ANDROID_NDK_LATEST_HOME:-}"
+          [[ -n "$NDK" && -d "$NDK" ]] || NDK="$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -1)"
+          test -d "$NDK" || { echo "no NDK on this runner" >&2; exit 1; }
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "$BIN" >> "$GITHUB_PATH"
+          # 32-bit ARM: the NDK names these compilers `armv7a-...-<API>-clang`
+          # while cc-rs looks for `arm-linux-androideabi-clang`, so the
+          # android-activity build script fails with ToolNotFound (same fix as
+          # ci.yml).
+          {
+            echo "CC_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang"
+            echo "CXX_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang++"
+            echo "AR_armv7_linux_androideabi=$BIN/llvm-ar"
+          } >> "$GITHUB_ENV"
+      # A cdylib, so this produces a real `.so`. The previous job built an rlib
+      # and shipped empty archives for three releases (CHANGELOG alpha.15).
+      - name: Build the cdylib for the target
+        run: >
+          cargo build --release -p gost-android --target ${{ matrix.target }}
+      - name: Package
+        run: |
+          staging="dist/gost-ui-android-${{ matrix.target }}"
+          mkdir -p "$staging"
+          find "target/${{ matrix.target }}/release" -maxdepth 1 -name "libgost_android.so" -exec cp {} "$staging/" \;
+          # Loud failure instead of a green job with an empty archive.
+          [[ -n "$(find "$staging" -type f -size +100k)" ]] || {
+            echo "package: $staging is empty - refusing to publish" >&2
+            exit 1
+          }
+          tar -C dist -czf "gost-ui-android-${{ matrix.target }}.tar.gz" "gost-ui-android-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gost-ui-android-${{ matrix.target }}
+          path: gost-ui-android-${{ matrix.target }}.tar.gz
+
   ios:
     name: Build · iOS (${{ matrix.target }})
     needs: verify
@@ -102,7 +156,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [artifacts, ios]
+    needs: [artifacts, android, ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -126,9 +180,7 @@ jobs:
             echo "## GOST UI $VERSION"
             echo ""
             echo "Prebuilt smoke binaries (desktop) and the iOS static library."
-            echo "Android libraries are NOT published yet: gost-ui is an rlib, and"
-            echo "a usable .so needs a cdylib crate with JNI entry points (Этап B)."
-            echo "Compile gates for all three Android targets run in ci.yml."
+            echo "Android cdylibs (gost-android) for all three ABIs: arm64, armv7, x86_64."
             echo "Sizes are the budgets from docs/PERFORMANCE.md."
             echo ""
             echo "Docs: docs/CI.md (what CI proves) and docs/CHANGELOG entries."
