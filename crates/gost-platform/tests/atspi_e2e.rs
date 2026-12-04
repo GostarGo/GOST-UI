@@ -26,6 +26,17 @@ use atspi::AccessibilityConnection;
 /// we are looking for — a button labelled "Click me" only exists in our tree.
 fn collect_roles(deadline: Instant) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
     let connection = zbus::block_on(AccessibilityConnection::new())?;
+    // Register as an event listener, exactly like a screen reader does.
+    //
+    // This is not ceremony: AccessKit only ACTIVATES its tree once an
+    // assistive client is detected, and detection happens through this
+    // registration. A client that merely connects to the bus sees nothing —
+    // measured in CI as "the AT-SPI bus published nothing", which is the
+    // difference between "our bridge is broken" and "nobody asked it to wake
+    // up".
+    if let Err(error) = register_as_listener(&connection) {
+        eprintln!("atspi e2e: could not register as an event listener: {error}");
+    }
     let mut seen_apps = 0usize;
     while Instant::now() < deadline {
         let registry = zbus::block_on(connection.root_accessible_on_registry())?;
@@ -46,6 +57,19 @@ fn collect_roles(deadline: Instant) -> Result<Vec<(String, String)>, Box<dyn std
         eprintln!("atspi e2e: walked {seen_apps} application trees, no match");
     }
     Ok(Vec::new())
+}
+
+/// Registers this process with the registry the way an AT client does.
+fn register_as_listener(
+    connection: &AccessibilityConnection,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use atspi::proxy::registry::RegistryProxy;
+    let registry = zbus::block_on(RegistryProxy::new(connection.connection()))?;
+    // The two events every screen reader subscribes to. AccessKit treats the
+    // presence of a listener as "an AT is watching" and publishes.
+    zbus::block_on(registry.register_event("object:state-changed"))?;
+    zbus::block_on(registry.register_event("window:activate"))?;
+    Ok(())
 }
 
 /// Depth-first walk of the published tree, collecting (role, name) pairs.

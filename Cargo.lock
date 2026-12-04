@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "gost-android"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "gost-core",
  "gost-platform",
@@ -992,21 +992,21 @@ dependencies = [
 
 [[package]]
 name = "gost-core"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "taffy",
 ]
 
 [[package]]
 name = "gost-css"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "gost-core",
 ]
 
 [[package]]
 name = "gost-html"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "gost-core",
  "gost-css",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "gost-platform"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1035,14 +1035,14 @@ dependencies = [
 
 [[package]]
 name = "gost-render"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "gost-core",
 ]
 
 [[package]]
 name = "gost-render-cpu"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "gost-core",
  "gost-render",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "gost-render-gpu"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "bytemuck",
  "gost-core",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "gost-runtime"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "gost-core",
  "gost-render",
@@ -1078,7 +1078,7 @@ dependencies = [
 
 [[package]]
 name = "gost-text"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "ab_glyph",
  "gost-core",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "gost-ui"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "gost-core",
  "gost-platform",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "gost-widgets"
-version = "2.0.0-alpha.33"
+version = "2.0.0-alpha.36"
 dependencies = [
  "gost-core",
 ]
