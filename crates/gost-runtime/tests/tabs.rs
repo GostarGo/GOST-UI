@@ -136,7 +136,9 @@ fn clicking_a_header_selects_it_and_the_pane_follows_on_rebuild() {
         .tree()
         .iter()
         .find(|node| {
-            node.tag == "tabs-header" && node.text.as_ref().is_some_and(|t| t.text == "Авторы")
+            // The header is a column holding a label and the indicator, so the
+            // text lives on the `tabs-label` child, not on the header.
+            node.tag == "tabs-label" && node.text.as_ref().is_some_and(|t| t.text == "Авторы")
         })
         .map(|node| node.rect)
         .expect("authors header");

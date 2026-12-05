@@ -220,3 +220,63 @@ fn a_header_click_asks_for_a_resort() {
         "the header reports its column id"
     );
 }
+
+#[test]
+fn the_header_and_the_rows_agree_about_column_widths() {
+    // Found by looking at a rendered screenshot: the header split 255/165
+    // while the rows split 292/128, because `grow` was measured from each
+    // cell's TEXT (flex-basis auto). A table whose header and body disagree
+    // about the columns is wrong no matter how many pixels match elsewhere —
+    // no counter in this repository flagged it.
+    let log = Rc::new(RefCell::new(None));
+    let runtime = build(grid(dataset(), log));
+
+    let widths = |tag: &str| -> Vec<f32> {
+        runtime
+            .tree()
+            .iter()
+            .filter(|node| node.tag == tag)
+            .map(|node| node.rect.width)
+            .collect()
+    };
+    let header = widths("grid-header-cell");
+    let mut body: Vec<f32> = {
+        // One row is enough: every row lays out its cells the same way.
+        let mut row = Vec::new();
+        let mut inside = false;
+        for node in runtime.tree().iter() {
+            if node.tag == "grid-row" {
+                if !inside {
+                    inside = true;
+                    continue;
+                }
+                break;
+            }
+            if inside && node.tag == "grid-cell" {
+                row.push(node.rect.width);
+            }
+        }
+        row
+    };
+    assert_eq!(header.len(), 2, "two columns, got {header:?}");
+    body.truncate(header.len());
+    assert_eq!(body.len(), header.len(), "one row must have every column");
+    for (index, (head, cell)) in header.iter().zip(body.iter()).enumerate() {
+        assert!(
+            (head - cell).abs() < 0.5,
+            "column {index}: header {head} vs body {cell} — the two disagree"
+        );
+    }
+    // And the shares are honoured: 2:1, not whatever the text lengths suggest.
+    // The padding is part of a cell's box (CSS border-box), so the 2:1 ratio
+    // holds for the CONTENT width; comparing the outer widths would be off by
+    // the padding on each side, which is what a first version of this test
+    // got wrong.
+    const CELL_PADDING: f32 = 8.0;
+    let content = |width: f32| width - CELL_PADDING * 2.0;
+    let ratio = content(header[0]) / content(header[1]);
+    assert!(
+        (ratio - 2.0).abs() < 0.1,
+        "share 2:1 must give a 2:1 content split, got {ratio}"
+    );
+}

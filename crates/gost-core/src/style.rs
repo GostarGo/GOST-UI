@@ -398,6 +398,14 @@ impl Style {
         self
     }
 
+    /// Flex base size. `Dimension::Length(0.0)` is the CSS `flex: <grow> 1 0`
+    /// form: children then share the free space by `grow` alone, independent
+    /// of their text.
+    pub fn flex_basis(mut self, basis: impl Into<Dimension>) -> Self {
+        self.flex_basis = basis.into();
+        self
+    }
+
     pub fn border(mut self, border: Border) -> Self {
         self.border = Some(border);
         self

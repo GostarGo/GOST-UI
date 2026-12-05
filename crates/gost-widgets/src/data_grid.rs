@@ -25,6 +25,10 @@ pub type SortKeyFn<T> = Rc<dyn Fn(&T) -> SortKey>;
 /// A handler the grid calls with a row id.
 pub type RowIdHandler = Rc<dyn Fn(&str)>;
 
+/// Padding inside every cell, header included. One constant so the header and
+/// the body cannot disagree about where text starts.
+const CELL_PADDING: f32 = 8.0;
+
 /// One column of the grid.
 pub struct GridColumn<T> {
     pub(crate) id: &'static str,
@@ -233,9 +237,17 @@ where
         for column in &self.columns {
             let is_active = self.sort.iter().any(|(id, _)| *id == column.id);
             let mut cell = Element::new("grid-header-cell")
+                // Basis 0: shares decide alone. Without it the free space is
+                // split in proportion to the header TEXT, so a table's header
+                // and body end up with different column widths.
+                .flex_basis(0.0)
                 .grow(column.share)
                 .min_width(0.0)
                 .height(row_height)
+                // Cell padding is not decoration: with none, text touches the
+                // column border and the active-column highlight starts where
+                // the glyphs do, which reads as a text selection.
+                .padding_xy(CELL_PADDING, 0.0)
                 .align(Align::Center)
                 .justify(Justify::Start)
                 .label(column.header.clone())
@@ -245,7 +257,7 @@ where
                         .color(theme_colors.text),
                 );
             if is_active {
-                cell = cell.background(theme.colors.inset);
+                cell = cell.background(theme.colors.inset).radius(theme.radii.sm);
             }
             if let Some(handler) = &self.on_sort {
                 // `Rc::clone`, not a borrow: the closure must own its
@@ -277,9 +289,11 @@ where
                     .height(row_height);
                 for column in &columns {
                     let cell = Element::new("grid-cell")
+                        .flex_basis(0.0)
                         .grow(column.share)
                         .min_width(0.0)
                         .height(row_height)
+                        .padding_xy(CELL_PADDING, 0.0)
                         .align(Align::Center)
                         .justify(Justify::Start)
                         .label((column.cell)(item))

@@ -354,11 +354,16 @@ impl Widget for Radio {
                 .background(theme.colors.accent)
                 .align(Align::Center)
                 .justify(Justify::Center)
+                // A radio shows a DOT, not a check. The check mark made the
+                // control indistinguishable from `Checkbox` — the one thing
+                // the two shapes exist to tell apart (single choice vs
+                // multiple). Found by looking at a rendered screenshot, which
+                // no pixel counter in this repo would have flagged.
                 .child(
-                    Icon::new(IconKind::Check)
-                        .size(10.0, 8.0)
-                        .color(Color::WHITE)
-                        .build(theme),
+                    Element::new("radio-dot")
+                        .size(8.0, 8.0)
+                        .radius(theme.radii.full)
+                        .background(Color::WHITE),
                 );
         }
         let mut row = Element::new("radio-row")

@@ -7,8 +7,7 @@ use std::rc::Rc;
 use gost_core::event::{EventFlow, Key};
 
 use gost_core::{
-    Align, Border, Color, ColorToken, Corners, Element, Justify, Role, Shadow, TextStyle, Theme,
-    Weight,
+    Align, Color, ColorToken, Corners, Element, Justify, Role, Shadow, TextStyle, Theme, Weight,
 };
 
 use crate::{TextChangeHandler, Widget, interactive};
@@ -459,31 +458,61 @@ impl Widget for Tabs {
 
         for (index, (id, title, _)) in self.tabs.iter().enumerate() {
             let is_active = active_index == Some(index);
+            // An active tab is shown by an underlined label, not by a box
+            // around it. The first version wrapped the header in a full
+            // `Border`, which read as a focus ring on a button: a tab is a
+            // piece of a strip, and a strip never draws a closed box around
+            // one of its parts.
+            // A column, not a row: the indicator sits under the label. It is
+            // a real child, because an absolutely positioned strip with
+            // `left`+`right`+`bottom` resolved to a 0x0 rect — measured, not
+            // assumed.
             let mut header = Element::new("tabs-header")
                 .grow(1.0)
                 .min_width(0.0)
                 .height(40.0)
+                .column()
                 .role(Role::Tab)
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .label(title.clone())
-                .font(
-                    TextStyle::new(theme.typography.body)
-                        .weight(Weight::Medium)
-                        .color(if is_active {
-                            theme.colors.accent
-                        } else {
-                            theme.colors.text
-                        }),
-                )
-                .border(Border::new(
-                    2.0,
-                    if is_active {
-                        theme.colors.accent
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                ));
+                .gap(theme.spacing.xs)
+                .child(
+                    Element::new("tabs-label")
+                        .font(
+                            TextStyle::new(theme.typography.body)
+                                .weight(if is_active {
+                                    Weight::Semibold
+                                } else {
+                                    Weight::Medium
+                                })
+                                .color(if is_active {
+                                    theme.colors.accent
+                                } else {
+                                    theme.colors.dim
+                                }),
+                        )
+                        .label(title.clone()),
+                );
+            // The indicator is a 2 px rule inset from both ends of the header,
+            // which is how a tab strip shows selection — never a box around
+            // one of its parts.
+            header = header.child(
+                Element::new("tabs-indicator-track")
+                    .width_full()
+                    .height(2.0)
+                    .padding_xy(8.0, 0.0)
+                    .child(
+                        Element::new("tabs-indicator")
+                            .width_full()
+                            .height(2.0)
+                            .radius(1.0)
+                            .background(if is_active {
+                                theme.colors.accent
+                            } else {
+                                Color::TRANSPARENT
+                            }),
+                    ),
+            );
             if let Some(handler) = &self.on_change {
                 let handler = Rc::clone(handler);
                 let id = id.clone();

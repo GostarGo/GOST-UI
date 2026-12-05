@@ -579,6 +579,15 @@ impl Element {
         self
     }
 
+    /// Flex base size: with `0.0`, `grow` alone decides the width, exactly
+    /// like CSS `flex: <grow> 1 0`. Without it a row of labels splits the free
+    /// space in proportion to their TEXT, which is why a table's header and
+    /// its body used to disagree about column widths.
+    pub fn flex_basis(mut self, basis: impl Into<Dimension>) -> Self {
+        self.style.flex_basis = basis.into();
+        self
+    }
+
     pub fn grow(mut self, grow: f32) -> Self {
         self.style.flex_grow = grow;
         self
