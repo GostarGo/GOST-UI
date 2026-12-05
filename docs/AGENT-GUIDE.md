@@ -145,6 +145,10 @@ cargo run -p gost-runtime --example gallery_light -- target/light.png
 Radio с галочкой вместо точки и разъехавшиеся колонки таблицы были найдены
 именно так.
 
+| Тёмная тема | Светлая тема |
+|---|---|
+| ![тёмная](visual/gallery-dark.png) | ![светлая](visual/gallery-light.png) |
+
 ## 6. Проверки перед сдачей
 
 - [ ] нет CSS/классов;
