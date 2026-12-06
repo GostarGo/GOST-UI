@@ -56,14 +56,27 @@ if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME:-}" ]]; then
   export PATH
   for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
     if rustup target list --installed | grep -q "^${target}$"; then
+      # `gost-ui/gpu` is not optional here: without it that crate's optional
+      # dependency on the platform looks unused, and `-D warnings` turns the
+      # warning into a failure. CI learned this the hard way in alpha.31.
       "$CARGO" check --workspace --target "$target" \
-        --features gost-platform/gpu,gost-platform/gles,gost-platform/game-activity,gost-platform/accessibility
+        --features gost-platform/gpu,gost-platform/gles,gost-platform/game-activity,gost-platform/accessibility,gost-ui/gpu
     else
       echo "skip $target (rustup target add $target)"
     fi
   done
 else
   echo "skip android (set ANDROID_NDK_HOME)"
+fi
+
+step "wasm target"
+if rustup target list --installed | grep -q "^wasm32-unknown-unknown$"; then
+  "$CARGO" check -p gost-platform --target wasm32-unknown-unknown \
+    --features web --example web
+  "$CARGO" build -p gost-platform --target wasm32-unknown-unknown \
+    --release --features web --example web
+else
+  echo "skip wasm (rustup target add wasm32-unknown-unknown)"
 fi
 
 step "ios targets"

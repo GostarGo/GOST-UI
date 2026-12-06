@@ -4,9 +4,23 @@ yanked = "deny"
 # This one survives because it comes from the *rasterizer*: `ab_glyph` depends
 # on `owned_ttf_parser`, and replacing ab_glyph means replacing the glyph
 # atlas and both renderers (ADR-026 weighed `swash` for exactly that reason and
-# deferred it). Tracked, not forgotten — and it is the only ignore here.
+# deferred it). Tracked, not forgotten.
+#
+# The two below are "unmaintained", not "vulnerable": `zvariant` and
+# `zbus_names` were merged INTO `zbus` 6.0 as its `wire`/`names` modules, and
+# `cargo deny` reports the standalone crates as unmaintained because no further
+# releases will happen. They reach us through the accessibility bridge —
+# `accesskit_winit` (latest, 0.34.2) → `accesskit_unix` (latest, 0.24.1) →
+# `atspi-common` 0.13 → `zbus` 5 → `zvariant` 5. There is no upgrade that
+# removes them until accesskit moves to `zbus` 6, so this is not something a
+# version bump can fix; dropping the bridge would delete screen-reader support,
+# which is a product feature. Approved by the maintainer, tracked in ROADMAP
+# (P4) so it is removed as soon as accesskit ships on `zbus` 6.
 ignore = [
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser is pulled by ab_glyph (rasterization); replacing it means swapping the atlas and both renderers, tracked in ADR-026/029" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant 5 is unmaintained because it was merged into zbus 6.0; it arrives via accesskit_unix -> atspi-common -> zbus 5, and no released accesskit uses zbus 6 yet. Unmaintained, not vulnerable. Remove when accesskit moves to zbus 6." },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 is unmaintained because it was merged into zbus 6.0; same dependency path as RUSTSEC-2026-0370 (accesskit_unix -> atspi-common -> zbus 5). Unmaintained, not vulnerable. Remove when accesskit moves to zbus 6." },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is the derive half of the same merged crate (RUSTSEC-2026-0370); it appeared after the first two were ignored, same path, same fix. Unmaintained, not vulnerable. Remove together with RUSTSEC-2026-0370." },
 ]
 
 [licenses]
