@@ -190,3 +190,23 @@ fn contain_agrees_between_backends() {
 fn fill_agrees_between_backends() {
     assert_cpu_gpu_agree(ObjectFit::Fill, Rect::new(0.0, 0.0, 80.0, 40.0));
 }
+
+#[test]
+fn headless_without_pixels_refuses_instead_of_drawing_nothing() {
+    // Found by rendering the whole gallery through the GPU and looking at it:
+    // the scene's image was simply absent, and `render_scene_headless` had
+    // reported success. A backend that silently drops what it cannot draw is
+    // the failure mode `Scene::cpu_only` exists to make impossible.
+    let Some(context) = gpu_context() else {
+        return;
+    };
+    let scene = scene(ObjectFit::Fill, Rect::new(10.0, 10.0, 60.0, 30.0));
+    let fonts = FontRegistry::embedded();
+    let result = gost_render_gpu::render_scene_headless(&context, &scene, SCENE_SIZE, &fonts);
+    let error = result.expect_err("a scene with unresolvable pixels must not render");
+    let message = format!("{error}");
+    assert!(
+        message.contains("render_scene_headless_with"),
+        "the error must name the call that supplies pixels, got {message:?}"
+    );
+}

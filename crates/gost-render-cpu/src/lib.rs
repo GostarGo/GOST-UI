@@ -57,6 +57,34 @@ pub struct CpuRenderer {
     damage_active: bool,
 }
 
+/// Writes straight RGBA to a PNG.
+///
+/// Exists so a caller holding pixels from ANOTHER backend (the GPU read
+/// back through `render_scene_headless`) can save them with the same
+/// encoder, instead of linking a second PNG implementation.
+pub fn write_png_rgba(
+    path: impl AsRef<FsPath>,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), RenderError> {
+    let mut pixmap = Pixmap::new(width.max(1), height.max(1))
+        .ok_or_else(|| RenderError::Png("pixmap allocation".to_owned()))?;
+    // tiny-skia premultiplies; the PNG encoder undoes it, so straight
+    // pixels round-trip unchanged.
+    for (index, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        let a = f32::from(px[3]) / 255.0;
+        pixmap.data_mut()[index * 4] = (f32::from(px[0]) * a) as u8;
+        pixmap.data_mut()[index * 4 + 1] = (f32::from(px[1]) * a) as u8;
+        pixmap.data_mut()[index * 4 + 2] = (f32::from(px[2]) * a) as u8;
+        pixmap.data_mut()[index * 4 + 3] = px[3];
+    }
+    let bytes = pixmap
+        .encode_png()
+        .map_err(|error| RenderError::Png(error.to_string()))?;
+    std::fs::write(path, bytes).map_err(RenderError::Io)
+}
+
 impl CpuRenderer {
     pub fn new(width: u32, height: u32, fonts: Rc<FontRegistry>) -> Self {
         let pixmap = Pixmap::new(width.max(1), height.max(1)).expect("pixmap allocation");

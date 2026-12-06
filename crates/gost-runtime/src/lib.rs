@@ -1946,6 +1946,17 @@ impl UiRuntime {
         valid.then(|| self.tree.painted_rect(id)).flatten()
     }
 
+    /// Lends the current frame and fonts to a caller-supplied renderer.
+    ///
+    /// The narrow alternative to handing out `scene()` and `fonts()`
+    /// permanently: a backend that draws *this* frame (the whole-screen parity
+    /// example does) gets both for the duration of one call. It exists because
+    /// rendering a scene is `gost-render-gpu`'s job, and the runtime should not
+    /// grow a dependency on a second backend just to compare them.
+    pub fn with_frame<R>(&self, draw: impl FnOnce(&Scene, &FontRegistry) -> R) -> R {
+        draw(&self.scene, self.fonts.as_ref())
+    }
+
     pub fn scene(&self) -> &Scene {
         &self.scene
     }

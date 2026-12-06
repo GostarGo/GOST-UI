@@ -1684,6 +1684,16 @@ pub fn render_scene_headless(
     size: Size,
     fonts: &FontRegistry,
 ) -> Result<Vec<u8>, GpuError> {
+    // A scene that references pixels this call cannot supply used to render
+    // with the images missing — a silent wrong picture. The whole point of
+    // `Scene::cpu_only` is that "we cannot draw this" is a reportable state,
+    // not an empty rectangle.
+    if let Some(reason) = scene.cpu_only(&std::collections::HashSet::new()) {
+        return Err(GpuError::Init(format!(
+            "scene needs pixels this call does not have ({reason}); \
+             use render_scene_headless_with"
+        )));
+    }
     render_scene_headless_with(context, scene, size, fonts, &[])
 }
 

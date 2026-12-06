@@ -35,3 +35,7 @@ wgpu = { workspace = true, features = ["vulkan"] }
 # gost-render-cpu depends on core/text/render, never on this crate.
 [dev-dependencies]
 gost-render-cpu.workspace = true
+# The whole-screen parity example lays the showcase out with the runtime and
+# renders it through both backends.
+gost-runtime.workspace = true
+gost-widgets.workspace = true

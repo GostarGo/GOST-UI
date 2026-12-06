@@ -44,6 +44,7 @@ impl<T: Widget + ?Sized> Widget for Box<T> {
 
 mod basic;
 mod data_grid;
+pub mod demo;
 mod feedback;
 mod icon;
 mod input;
