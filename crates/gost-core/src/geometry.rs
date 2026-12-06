@@ -202,6 +202,17 @@ pub struct Corners {
 }
 
 impl Corners {
+    /// Scales every radius with a paint-time transform.
+    #[must_use]
+    pub fn scaled(self, factor: f32) -> Self {
+        Self {
+            top_left: self.top_left * factor,
+            top_right: self.top_right * factor,
+            bottom_right: self.bottom_right * factor,
+            bottom_left: self.bottom_left * factor,
+        }
+    }
+
     pub const ZERO: Self = Self {
         top_left: 0.0,
         top_right: 0.0,

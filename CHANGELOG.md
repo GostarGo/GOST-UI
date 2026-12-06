@@ -2010,3 +2010,9 @@ GPU-бинарник 8.99 MiB при цели 7 (1.6 MiB из этого — д�
 
 - deny: три advisory о unmaintained zvariant/zbus_names одобрены и на учёте; verify-local синхронизирован с CI; ADR-031
 
+## [2.0.0-alpha.43] - 2026-12-06
+
+### Changed
+
+- scale: paint-time масштаб с общим PaintTransform; слоистость починена (scaled на типах)
+

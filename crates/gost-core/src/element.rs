@@ -181,6 +181,9 @@ pub struct Element {
     /// Paint-time translation of this node AND its subtree; see
     /// `Element::translate`.
     pub translate: Point,
+    /// Paint-time uniform scale of this node and its subtree about this node's
+    /// own top-left corner. 1.0 means "no scaling".
+    pub scale: f32,
     pub children: Vec<Element>,
     pub on_click: Option<ClickHandler>,
     pub on_click_at: Option<ClickAtHandler>,
@@ -244,6 +247,7 @@ impl Element {
             aria_label: None,
             scroll: Point::ZERO,
             translate: Point::ZERO,
+            scale: 1.0,
             children: Vec::new(),
             on_click: None,
             on_click_at: None,
@@ -347,8 +351,8 @@ impl Element {
 
     pub fn label(mut self, text: impl Into<String>) -> Self {
         let mut style = self.style.font.clone();
-        if self.style.color.is_some() {
-            style.color = self.style.color;
+        if let Some(color) = self.style.color {
+            style = style.color(color);
         }
         self.text = Some(TextContent {
             text: text.into(),
@@ -392,6 +396,28 @@ impl Element {
 
     pub fn child(mut self, child: impl Into<Element>) -> Self {
         self.children.push(child.into());
+        self
+    }
+
+    /// Scales this node and its subtree at paint time, about this node's own
+    /// top-left corner, without touching layout.
+    ///
+    /// The factor multiplies the painted rectangle, the corner radii, the
+    /// border widths and the font size of everything below, so a scaled subtree
+    /// is *drawn* at another size rather than relaid out at another size. Text
+    /// is therefore rasterized at the scaled size: line breaks were already
+    /// decided at layout size, which is exactly what a transform does.
+    ///
+    /// Same three-consumer contract as [`Element::translate`] (ADR-031): the
+    /// scene, hit-testing and the accessibility rects all apply it, or the app
+    /// "shows one thing and hits another".
+    ///
+    /// A non-positive factor is ignored (treated as 1.0): zero-scale would make
+    /// hit-testing divide by zero and a negative one mirrors the subtree, which
+    /// is a different feature.
+    #[must_use]
+    pub fn scale(mut self, factor: f32) -> Self {
+        self.scale = if factor > 0.0 { factor } else { 1.0 };
         self
     }
 
@@ -659,7 +685,7 @@ impl Element {
     pub fn color(mut self, color: Color) -> Self {
         self.style.color = Some(color);
         if let Some(text) = &mut self.text {
-            text.style.color = Some(color);
+            text.style = text.style.clone().color(color);
         }
         self
     }
@@ -733,33 +759,35 @@ impl Element {
     }
 
     pub fn size_text(mut self, size: f32) -> Self {
-        self.style.font.size = size;
+        // Both font stores go through the type's own builder: element knows
+        // its text, not how TextStyle lays out its fields.
+        self.style.font = self.style.font.clone().size(size);
         if let Some(text) = &mut self.text {
-            text.style.size = size;
+            text.style = text.style.clone().size(size);
         }
         self
     }
 
     pub fn weight(mut self, weight: Weight) -> Self {
-        self.style.font.weight = weight;
+        self.style.font = self.style.font.clone().weight(weight);
         if let Some(text) = &mut self.text {
-            text.style.weight = weight;
+            text.style = text.style.clone().weight(weight);
         }
         self
     }
 
     pub fn text_align(mut self, align: TextAlign) -> Self {
-        self.style.font.align = align;
+        self.style.font = self.style.font.clone().align(align);
         if let Some(text) = &mut self.text {
-            text.style.align = align;
+            text.style = text.style.clone().align(align);
         }
         self
     }
 
     pub fn nowrap(mut self) -> Self {
-        self.style.font.nowrap = true;
+        self.style.font = self.style.font.clone().nowrap(true);
         if let Some(text) = &mut self.text {
-            text.style.nowrap = true;
+            text.style = text.style.clone().nowrap(true);
         }
         // A label that cannot wrap must not shrink either, or the two
         // guarantees cancel: taffy clips the run at whatever width the row
@@ -772,25 +800,25 @@ impl Element {
     }
 
     pub fn max_lines(mut self, lines: usize) -> Self {
-        self.style.font.max_lines = Some(lines);
+        self.style.font = self.style.font.clone().max_lines(lines);
         if let Some(text) = &mut self.text {
-            text.style.max_lines = Some(lines);
+            text.style = text.style.clone().max_lines(lines);
         }
         self
     }
 
     pub fn ellipsis(mut self) -> Self {
-        self.style.font.ellipsis = true;
+        self.style.font = self.style.font.clone().ellipsis(true);
         if let Some(text) = &mut self.text {
-            text.style.ellipsis = true;
+            text.style = text.style.clone().ellipsis(true);
         }
         self
     }
 
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
-        self.style.font.letter_spacing = spacing;
+        self.style.font = self.style.font.clone().letter_spacing(spacing);
         if let Some(text) = &mut self.text {
-            text.style.letter_spacing = spacing;
+            text.style = text.style.clone().letter_spacing(spacing);
         }
         self
     }

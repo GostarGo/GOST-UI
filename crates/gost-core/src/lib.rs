@@ -27,7 +27,7 @@ pub use geometry::{
 pub use key::WidgetKey;
 pub use layout::{LayoutCounts, LayoutEngine, LayoutError};
 pub use node::{NodeFlags, NodeId, SyncReport, UiNode, UiTree};
-pub use paint::{Border, Gradient, GradientStop, Paint, Shadow};
+pub use paint::{Border, Gradient, GradientStop, Paint, PaintTransform, Shadow};
 pub use path::{IconData, IconDef, IconShape, IconShapeDef, PathCommand, PathData, ShapeSource};
 pub use stats::FrameStats;
 pub use style::{

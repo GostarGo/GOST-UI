@@ -117,6 +117,16 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
+    /// Scales the metrics with a paint-time transform. The size must scale, or
+    /// scaled text is drawn at the old size inside a bigger box.
+    #[must_use]
+    pub fn scaled(mut self, factor: f32) -> Self {
+        self.size *= factor;
+        self.line_height = self.line_height.map(|height| height * factor);
+        self.letter_spacing *= factor;
+        self
+    }
+
     pub fn new(size: f32) -> Self {
         Self {
             size,

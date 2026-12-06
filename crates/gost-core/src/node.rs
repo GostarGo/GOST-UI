@@ -9,6 +9,7 @@ use crate::element::{
 use std::rc::Rc;
 
 use crate::geometry::{Point, Rect};
+use crate::paint::PaintTransform;
 use crate::path::IconData;
 use crate::style::Style;
 
@@ -119,6 +120,9 @@ pub struct UiNode {
     /// Paint-time translation of this node and its subtree; see
     /// `Element::translate`.
     pub translate: Point,
+    /// Paint-time uniform scale about this node's top-left corner; 1.0 is
+    /// "no scaling". See `Element::scale`.
+    pub scale: f32,
     /// Runtime-owned scroll position. When set, the description's scroll value
     /// is ignored for this node: the wheel/fling moved the content, and the
     /// user's scroll position must survive app rebuilds of the same widget.
@@ -289,6 +293,7 @@ impl UiTree {
             virtual_spec,
             scroll,
             translate,
+            scale,
             children,
             on_click,
             on_click_at,
@@ -328,6 +333,7 @@ impl UiTree {
                 rect: Rect::ZERO,
                 scroll,
                 translate,
+                scale,
                 scroll_override: None,
                 on_click,
                 on_click_at,
@@ -368,6 +374,7 @@ impl UiTree {
                 rect: Rect::ZERO,
                 scroll,
                 translate,
+                scale,
                 scroll_override: None,
                 on_click,
                 on_click_at,
@@ -461,6 +468,7 @@ impl UiTree {
             virtual_spec,
             scroll,
             translate,
+            scale,
             children,
             on_click,
             on_click_at,
@@ -562,6 +570,11 @@ impl UiTree {
         if node.image_pixels.as_deref() != image_pixels.as_deref() {
             node.image = image;
         }
+        let scale_changed = node.scale != scale;
+        if scale_changed {
+            node.scale = scale;
+            node.flags.insert(NodeFlags::PAINT);
+        }
         let translate_changed = node.translate != translate;
         if translate_changed {
             node.translate = translate;
@@ -609,7 +622,7 @@ impl UiTree {
         // Marking happens once the borrow of `node` is over: the layout pass
         // cannot tell from a single node whether its subtree is clean, so the
         // ancestor chain has to carry that fact for the walk to skip anything.
-        if style_changed || text_changed || visual_changed || translate_changed {
+        if style_changed || text_changed || visual_changed || translate_changed || scale_changed {
             self.mark_ancestors(id, NodeFlags::CONTENTS);
         }
 
@@ -866,19 +879,36 @@ impl UiTree {
     /// the visible symptom would be "shows one row, clicks another".
     #[must_use]
     pub fn painted_rect(&self, id: NodeId) -> Option<Rect> {
-        let node = self.get(id)?;
-        let mut rect = node.rect;
-        // Own translation moves this box down-right for positive values;
-        // scroll moves it up-left. Opposite signs, same accumulation.
-        rect.x += node.translate.x;
-        rect.y += node.translate.y;
-        let mut current = node.parent;
-        while let Some(ancestor) = current.and_then(|parent| self.get(parent)) {
-            rect.x += ancestor.translate.x - ancestor.scroll.x;
-            rect.y += ancestor.translate.y - ancestor.scroll.y;
-            current = ancestor.parent;
+        Some(self.transform_of(id)?.apply(self.get(id)?.rect))
+    }
+
+    /// The transform that maps this node's layout coordinates to painted ones.
+    ///
+    /// Computed root-downward because the transforms do not commute: a
+    /// translation inside a scaled container is itself scaled. Every consumer
+    /// (scene, hit-testing, accessibility) goes through this one function, so
+    /// they cannot disagree.
+    #[must_use]
+    pub fn transform_of(&self, id: NodeId) -> Option<PaintTransform> {
+        // Ancestors first: the walk has to start at the root.
+        let mut chain = Vec::new();
+        let mut current = Some(id);
+        while let Some(node_id) = current {
+            let node = self.get(node_id)?;
+            chain.push(node_id);
+            current = node.parent;
         }
-        Some(rect)
+        chain.reverse();
+        let mut transform = PaintTransform::IDENTITY;
+        for (index, node_id) in chain.iter().enumerate() {
+            let node = self.get(*node_id)?;
+            transform = transform.node(node.rect, node.translate, node.scale);
+            // The node's own scroll applies to its descendants, not to itself.
+            if index + 1 < chain.len() {
+                transform = transform.scrolled(node.scroll);
+            }
+        }
+        Some(transform)
     }
 
     /// Finds the top-most interactive node at a *painted* point.
@@ -892,7 +922,7 @@ impl UiTree {
     pub fn hit_test(&self, point: Point) -> Option<NodeId> {
         let root = self.root?;
         let root_rect = self.painted_rect(root)?;
-        self.hit_test_inner(root, point, root_rect, Point::ZERO)
+        self.hit_test_inner(root, point, root_rect, PaintTransform::IDENTITY)
     }
 
     /// Runtime write of one node's paint-time scroll, taking ownership of it.
@@ -946,7 +976,7 @@ impl UiTree {
             self.nodes[root.0].rect.width,
             0.0,
         ));
-        self.hit_chain_inner(root, point, root_rect, Point::ZERO, &mut chain);
+        self.hit_chain_inner(root, point, root_rect, PaintTransform::IDENTITY, &mut chain);
         chain
     }
 
@@ -955,28 +985,27 @@ impl UiTree {
         id: NodeId,
         point: Point,
         clip: Rect,
-        ancestor_scroll: Point,
+        transform: PaintTransform,
         chain: &mut Vec<NodeId>,
     ) {
         let Some(node) = self.get(id) else {
             return;
         };
-        let painted = Rect::new(
-            node.rect.x - ancestor_scroll.x + node.translate.x,
-            node.rect.y - ancestor_scroll.y + node.translate.y,
-            node.rect.width,
-            node.rect.height,
-        );
+        // The same transform the scene uses: painted = layout through the
+        // ancestor chain, then this node's own translate/scale about its
+        // corner.
+        let painted = transform
+            .node(node.rect, node.translate, node.scale)
+            .apply(node.rect);
         if !clip.contains(point) || !painted.contains(point) {
             // The point misses this subtree entirely; it cannot be on the
             // chain of anything inside it.
             return;
         }
         chain.push(id);
-        let below = Point::new(
-            ancestor_scroll.x + node.scroll.x - node.translate.x,
-            ancestor_scroll.y + node.scroll.y - node.translate.y,
-        );
+        let below = transform
+            .node(node.rect, node.translate, node.scale)
+            .scrolled(node.scroll);
         let child_clip = if node.style.clip {
             clip.intersect(painted)
         } else {
@@ -999,23 +1028,16 @@ impl UiTree {
         id: NodeId,
         point: Point,
         clip: Rect,
-        ancestor_scroll: Point,
+        transform: PaintTransform,
     ) -> Option<NodeId> {
         let node = self.get(id)?;
-        let painted = Rect::new(
-            node.rect.x - ancestor_scroll.x + node.translate.x,
-            node.rect.y - ancestor_scroll.y + node.translate.y,
-            node.rect.width,
-            node.rect.height,
-        );
+        let own = transform.node(node.rect, node.translate, node.scale);
+        let painted = own.apply(node.rect);
         if !clip.contains(point) || !painted.contains(point) {
             return None;
         }
         // This node's scroll applies to its descendants, not to its own frame.
-        let below = Point::new(
-            ancestor_scroll.x + node.scroll.x - node.translate.x,
-            ancestor_scroll.y + node.scroll.y - node.translate.y,
-        );
+        let below = own.scrolled(node.scroll);
         for &child in node.children.iter().rev() {
             let child_clip = if node.style.clip {
                 clip.intersect(painted)

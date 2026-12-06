@@ -38,7 +38,7 @@ GPU-примитивы начинаются уже в P0; P2 — доведен�
 - [x] тема light/dark, токены;
 - [x] клавиатурный фокус и Tab-порядок (A4: один таб-стоп на контрол, ADR-021);
 - [~] GPU: linear/radial gradients ✓, box-shadow ✓, image/object-fit ✓
-      (alpha.20, паритет побитовый), `translate` ✓ (alpha.41), `scale` ✗ — отложен в фазу 4
+      (alpha.20, паритет побитовый), `translate` ✓ (alpha.41), `scale` ✓ (alpha.43, ADR-031)
       плана-до-беты вместе с `Scene::cpu_only()`.
 
 **Приёмка:** snapshot-тесты есть; «интерактивный демо на GPU (60 FPS)» **не

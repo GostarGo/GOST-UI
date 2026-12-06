@@ -754,7 +754,7 @@ pub fn build_scene(tree: &UiTree, theme: &Theme) -> Scene {
             theme,
             &mut scene,
             1.0,
-            gost_core::Point::ZERO,
+            gost_core::PaintTransform::IDENTITY,
             None,
         );
     }
@@ -767,7 +767,7 @@ fn walk(
     theme: &Theme,
     scene: &mut Scene,
     parent_opacity: f32,
-    offset: gost_core::Point,
+    transform: gost_core::PaintTransform,
     clip: Option<gost_core::Rect>,
 ) {
     let Some(node) = tree.get(id) else {
@@ -780,24 +780,23 @@ fn walk(
     // Everything pushed from here until the recursion into children belongs to
     // this node; that boundary is what makes damage comparable per node.
     let own_start = scene.primitives.len();
-    // Layout coordinates stay untouched; the picture moves. `shift` is the only
-    // place where scroll is applied to geometry, and hit-testing performs the
-    // inverse of exactly this, so the two cannot drift apart silently.
-    // A node's own translation moves its box AND its subtree; ancestors reach
-    // here through `offset` already folded in by the caller.
-    // `offset` accumulates (ancestor scroll - ancestor translate), so that
-    // subtracting it below yields "layout + translation - scroll".
-    let local = gost_core::Point::new(offset.x - node.translate.x, offset.y - node.translate.y);
-    let shift = |rect: gost_core::Rect| {
-        gost_core::Rect::new(rect.x - local.x, rect.y - local.y, rect.width, rect.height)
-    };
-    let rect = shift(node.rect);
+    // One transform for everything this node draws: `gost_core::PaintTransform`
+    // is the same type hit-testing and the accessibility rects use, so "what is
+    // drawn" and "what is clicked" cannot drift apart — the drift ADR-019/031
+    // exist to prevent.
+    let own = transform.node(node.rect, node.translate, node.scale);
+    let rect = own.apply(node.rect);
+    // Radii, borders and shadows are lengths: a scaled box with unscaled
+    // corners is the most visible way to get a transform half right. Each type
+    // scales itself (`scaled`), the transform only supplies the factor.
+    let radius = node.style.radius.scaled(own.factor);
+    let border = node.style.border.map(|border| border.scaled(own.factor));
 
     for shadow in &node.style.shadows {
         scene.push(Primitive::Shadow {
             rect,
-            radius: node.style.radius,
-            shadow: *shadow,
+            radius,
+            shadow: shadow.scaled(own.factor),
             opacity,
         });
     }
@@ -805,15 +804,15 @@ fn walk(
     if let Some(background) = &node.style.background {
         scene.push(Primitive::Fill {
             rect,
-            radius: node.style.radius,
+            radius,
             paint: background.with_alpha(opacity),
         });
     }
 
-    if let Some(border) = node.style.border {
+    if let Some(border) = border {
         scene.push(Primitive::Stroke {
             rect,
-            radius: node.style.radius,
+            radius,
             border,
             opacity,
         });
@@ -838,14 +837,7 @@ fn walk(
     };
 
     if node.style.clip {
-        scene.push_clipped(
-            Primitive::PushClip {
-                rect,
-                radius: node.style.radius,
-            },
-            node.id,
-            clip_region,
-        );
+        scene.push_clipped(Primitive::PushClip { rect, radius }, node.id, clip_region);
     }
 
     if let Some(icon) = &node.icon {
@@ -873,11 +865,15 @@ fn walk(
             .color
             .or(node.style.color)
             .unwrap_or(theme.colors.text);
-        let text_rect = shift(node.rect.inset(node.style.padding));
+        // The inset happens in LAYOUT units and the transform scales the
+        // result, so the padding scales with the box; the glyph size scales
+        // with it, which is what makes a scaled subtree read as scaled text
+        // rather than small text in a big frame.
+        let text_rect = own.apply(node.rect.inset(node.style.padding));
         scene.push(Primitive::Text {
             rect: text_rect,
             text: text.text.clone(),
-            style: text.style.clone(),
+            style: text.style.clone().scaled(own.factor),
             color,
             opacity,
         });
@@ -893,7 +889,9 @@ fn walk(
         clip,
     });
 
-    let child_offset = gost_core::Point::new(local.x + node.scroll.x, local.y + node.scroll.y);
+    // Children see the parent's transform with the parent's scroll folded in:
+    // scrolling inside a scaled container moves a scaled distance.
+    let child_transform = own.scrolled(node.scroll);
     let child_clip = if node.style.clip {
         Some(match clip {
             Some(existing) => existing.intersect(rect),
@@ -903,7 +901,15 @@ fn walk(
         clip
     };
     for &child in &node.children {
-        walk(tree, child, theme, scene, opacity, child_offset, child_clip);
+        walk(
+            tree,
+            child,
+            theme,
+            scene,
+            opacity,
+            child_transform,
+            child_clip,
+        );
     }
 
     if node.style.clip {
