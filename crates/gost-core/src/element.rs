@@ -178,6 +178,9 @@ pub struct Element {
     /// padding). Layout places children as if `scroll` were zero; the scene
     /// pass shifts them by `-scroll` and hit-testing follows the same offset.
     pub scroll: Point,
+    /// Paint-time translation of this node AND its subtree; see
+    /// `Element::translate`.
+    pub translate: Point,
     pub children: Vec<Element>,
     pub on_click: Option<ClickHandler>,
     pub on_click_at: Option<ClickAtHandler>,
@@ -240,6 +243,7 @@ impl Element {
             virtual_spec: None,
             aria_label: None,
             scroll: Point::ZERO,
+            translate: Point::ZERO,
             children: Vec::new(),
             on_click: None,
             on_click_at: None,
@@ -388,6 +392,20 @@ impl Element {
 
     pub fn child(mut self, child: impl Into<Element>) -> Self {
         self.children.push(child.into());
+        self
+    }
+
+    /// Shifts this node and its subtree at paint time, without touching
+    /// layout.
+    ///
+    /// Same family as [`Element::scroll`] and for the same reason (ADR-019): a
+    /// sliding panel must not relayout every row it contains. Layout places the
+    /// subtree as if the translation were zero; the scene, hit-testing and the
+    /// accessibility rects all apply it by the same amount, which is what keeps
+    /// "what is drawn" and "what is clicked" together.
+    #[must_use]
+    pub fn translate(mut self, dx: f32, dy: f32) -> Self {
+        self.translate = Point::new(dx, dy);
         self
     }
 

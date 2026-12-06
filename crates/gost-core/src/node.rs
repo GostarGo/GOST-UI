@@ -116,6 +116,9 @@ pub struct UiNode {
     pub rect: Rect,
     /// Paint-time offset for this node's descendants; see `Element::scroll`.
     pub scroll: Point,
+    /// Paint-time translation of this node and its subtree; see
+    /// `Element::translate`.
+    pub translate: Point,
     /// Runtime-owned scroll position. When set, the description's scroll value
     /// is ignored for this node: the wheel/fling moved the content, and the
     /// user's scroll position must survive app rebuilds of the same widget.
@@ -285,6 +288,7 @@ impl UiTree {
             image_pixels,
             virtual_spec,
             scroll,
+            translate,
             children,
             on_click,
             on_click_at,
@@ -323,6 +327,7 @@ impl UiTree {
                 virtual_spec,
                 rect: Rect::ZERO,
                 scroll,
+                translate,
                 scroll_override: None,
                 on_click,
                 on_click_at,
@@ -362,6 +367,7 @@ impl UiTree {
                 virtual_spec,
                 rect: Rect::ZERO,
                 scroll,
+                translate,
                 scroll_override: None,
                 on_click,
                 on_click_at,
@@ -454,6 +460,7 @@ impl UiTree {
             image_pixels,
             virtual_spec,
             scroll,
+            translate,
             children,
             on_click,
             on_click_at,
@@ -555,6 +562,13 @@ impl UiTree {
         if node.image_pixels.as_deref() != image_pixels.as_deref() {
             node.image = image;
         }
+        let translate_changed = node.translate != translate;
+        if translate_changed {
+            node.translate = translate;
+            // Paint only: topology and layout are untouched, exactly like
+            // scroll.
+            node.flags.insert(NodeFlags::PAINT);
+        }
         if scroll_changed {
             // A runtime-owned override (the user's wheel/fling position) beats
             // the description: rebuilding the same widget must not jump the
@@ -595,7 +609,7 @@ impl UiTree {
         // Marking happens once the borrow of `node` is over: the layout pass
         // cannot tell from a single node whether its subtree is clean, so the
         // ancestor chain has to carry that fact for the walk to skip anything.
-        if style_changed || text_changed || visual_changed {
+        if style_changed || text_changed || visual_changed || translate_changed {
             self.mark_ancestors(id, NodeFlags::CONTENTS);
         }
 
@@ -852,12 +866,17 @@ impl UiTree {
     /// the visible symptom would be "shows one row, clicks another".
     #[must_use]
     pub fn painted_rect(&self, id: NodeId) -> Option<Rect> {
-        let mut rect = self.get(id)?.rect;
-        let mut current = self.get(id)?.parent;
-        while let Some(node) = current.and_then(|parent| self.get(parent)) {
-            rect.x -= node.scroll.x;
-            rect.y -= node.scroll.y;
-            current = node.parent;
+        let node = self.get(id)?;
+        let mut rect = node.rect;
+        // Own translation moves this box down-right for positive values;
+        // scroll moves it up-left. Opposite signs, same accumulation.
+        rect.x += node.translate.x;
+        rect.y += node.translate.y;
+        let mut current = node.parent;
+        while let Some(ancestor) = current.and_then(|parent| self.get(parent)) {
+            rect.x += ancestor.translate.x - ancestor.scroll.x;
+            rect.y += ancestor.translate.y - ancestor.scroll.y;
+            current = ancestor.parent;
         }
         Some(rect)
     }
@@ -943,8 +962,8 @@ impl UiTree {
             return;
         };
         let painted = Rect::new(
-            node.rect.x - ancestor_scroll.x,
-            node.rect.y - ancestor_scroll.y,
+            node.rect.x - ancestor_scroll.x + node.translate.x,
+            node.rect.y - ancestor_scroll.y + node.translate.y,
             node.rect.width,
             node.rect.height,
         );
@@ -955,8 +974,8 @@ impl UiTree {
         }
         chain.push(id);
         let below = Point::new(
-            ancestor_scroll.x + node.scroll.x,
-            ancestor_scroll.y + node.scroll.y,
+            ancestor_scroll.x + node.scroll.x - node.translate.x,
+            ancestor_scroll.y + node.scroll.y - node.translate.y,
         );
         let child_clip = if node.style.clip {
             clip.intersect(painted)
@@ -984,8 +1003,8 @@ impl UiTree {
     ) -> Option<NodeId> {
         let node = self.get(id)?;
         let painted = Rect::new(
-            node.rect.x - ancestor_scroll.x,
-            node.rect.y - ancestor_scroll.y,
+            node.rect.x - ancestor_scroll.x + node.translate.x,
+            node.rect.y - ancestor_scroll.y + node.translate.y,
             node.rect.width,
             node.rect.height,
         );
@@ -994,8 +1013,8 @@ impl UiTree {
         }
         // This node's scroll applies to its descendants, not to its own frame.
         let below = Point::new(
-            ancestor_scroll.x + node.scroll.x,
-            ancestor_scroll.y + node.scroll.y,
+            ancestor_scroll.x + node.scroll.x - node.translate.x,
+            ancestor_scroll.y + node.scroll.y - node.translate.y,
         );
         for &child in node.children.iter().rev() {
             let child_clip = if node.style.clip {

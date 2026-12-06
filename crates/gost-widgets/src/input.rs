@@ -19,6 +19,9 @@ use crate::icon::Icon;
 use crate::icons::IconKind;
 use crate::{Widget, interactive};
 
+/// Checks a field's current value; `Some(message)` marks it invalid.
+pub type Validator = Box<dyn Fn(&str) -> Option<String>>;
+
 pub struct TextField {
     value: String,
     placeholder: String,
@@ -27,6 +30,13 @@ pub struct TextField {
     password: bool,
     height: f32,
     on_change: Option<TextChangeHandler>,
+    /// Explicit error text. Wins over `validator`: a message the caller
+    /// decided on (a server rejection) is more specific than a local rule.
+    error: Option<String>,
+    /// Runs at build time against the current value. Declarative on purpose:
+    /// validation needs no state plumbing, so an error is reproducible from
+    /// the value alone — which is also what makes it testable.
+    validator: Option<Validator>,
 }
 
 impl TextField {
@@ -39,6 +49,8 @@ impl TextField {
             password: false,
             height: 46.0,
             on_change: None,
+            error: None,
+            validator: None,
         }
     }
 
@@ -69,6 +81,28 @@ impl TextField {
         self
     }
 
+    /// Shows an error under the field: red border and the message below.
+    ///
+    /// Beats [`TextField::validate`] when both are set, because a rejection
+    /// that came from a server ("this login is taken") is more specific than
+    /// any local rule.
+    #[must_use]
+    pub fn error(mut self, message: impl Into<String>) -> Self {
+        self.error = Some(message.into());
+        self
+    }
+
+    /// Validates the current value when the field is built.
+    ///
+    /// Returning `Some(message)` marks the field invalid. Because the check
+    /// runs against the value alone, the same input always produces the same
+    /// picture — no hidden state decides whether the user sees an error.
+    #[must_use]
+    pub fn validate(mut self, validator: impl Fn(&str) -> Option<String> + 'static) -> Self {
+        self.validator = Some(Box::new(validator));
+        self
+    }
+
     pub fn on_change(mut self, handler: impl Fn(&str) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
@@ -90,6 +124,12 @@ impl Widget for TextField {
         } else {
             theme.colors.text
         };
+        // Explicit message first, then the rule. Both are pure functions of the
+        // value and the description, so the same input draws the same picture.
+        let error = self
+            .error
+            .clone()
+            .or_else(|| self.validator.as_ref().and_then(|check| check(&self.value)));
         let mut field = Element::new("text-field")
             .width_full()
             .row()
@@ -111,20 +151,47 @@ impl Widget for TextField {
                     .label(shown)
                     .nowrap(),
             );
-        if self.focused {
+        if error.is_some() {
+            // Invalid beats focused: the red border is the whole point of
+            // showing an error while the user is still in the field.
+            field = field.border(Border::new(1.0, theme.colors.danger));
+        } else if self.focused {
             field = field.border(Border::new(1.0, theme.colors.accent.with_alpha(130)));
         }
         if let Some(handler) = &self.on_change {
             let handler = Rc::clone(handler);
             field = field.on_input(move |text| handler(text));
         }
-        if self.disabled {
+        let field = if self.disabled {
             // Same visual contract as the rest of the widget set: a disabled
             // control is dimmed, not merely unclickable.
             field.opacity(0.45)
         } else {
             field
-        }
+        };
+        let Some(message) = error else {
+            return field;
+        };
+        // The message sits under the field so it is read after it in tree
+        // order. A real `aria-describedby` link would be better and is not
+        // possible yet: the model has no relation field, and inventing one
+        // here would put a claim in the widget that the bridge cannot honour.
+        Element::new("text-field-stack")
+            .width_full()
+            .column()
+            .gap(theme.spacing.xs)
+            .child(field)
+            .child(
+                Element::new("text-field-error")
+                    .padding_left(4.0)
+                    .font(
+                        TextStyle::new(12.0)
+                            .weight(Weight::Medium)
+                            .color(theme.colors.danger),
+                    )
+                    .label(message)
+                    .nowrap(),
+            )
     }
 }
 

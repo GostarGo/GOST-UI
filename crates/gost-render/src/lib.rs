@@ -783,13 +783,13 @@ fn walk(
     // Layout coordinates stay untouched; the picture moves. `shift` is the only
     // place where scroll is applied to geometry, and hit-testing performs the
     // inverse of exactly this, so the two cannot drift apart silently.
+    // A node's own translation moves its box AND its subtree; ancestors reach
+    // here through `offset` already folded in by the caller.
+    // `offset` accumulates (ancestor scroll - ancestor translate), so that
+    // subtracting it below yields "layout + translation - scroll".
+    let local = gost_core::Point::new(offset.x - node.translate.x, offset.y - node.translate.y);
     let shift = |rect: gost_core::Rect| {
-        gost_core::Rect::new(
-            rect.x - offset.x,
-            rect.y - offset.y,
-            rect.width,
-            rect.height,
-        )
+        gost_core::Rect::new(rect.x - local.x, rect.y - local.y, rect.width, rect.height)
     };
     let rect = shift(node.rect);
 
@@ -893,7 +893,7 @@ fn walk(
         clip,
     });
 
-    let child_offset = gost_core::Point::new(offset.x + node.scroll.x, offset.y + node.scroll.y);
+    let child_offset = gost_core::Point::new(local.x + node.scroll.x, local.y + node.scroll.y);
     let child_clip = if node.style.clip {
         Some(match clip {
             Some(existing) => existing.intersect(rect),

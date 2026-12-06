@@ -12,6 +12,9 @@
 //! the test directory, and merging by *subject* is what keeps it honest.
 
 mod inertia;
+// `translate` is the same paint-time-offset family as scrolling and answers to
+// the same three-consumer contract, so it lives here rather than beside it.
+mod translate;
 
 use gost_core::{Element, Size, Theme};
 use gost_runtime::UiRuntime;
