@@ -69,8 +69,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
       # The failing test names travel in annotations: job logs need
       # repository admin, annotations do not — the same reason every other
-      # step here reports through ::error (alpha.32).
-      - run: |
+      # step here reports through ::error (alpha.32). `shell: bash` is not a
+      # style choice: Windows' default shell is PowerShell, and the pipe/
+      # `PIPESTATUS` logic above is bash — the first version of this step
+      # failed on Windows with exit 1 before cargo ever ran.
+      - shell: bash
+        run: |
           set +e
           cargo test --workspace --all-features 2>&1 | tee /tmp/test.log
           status=${PIPESTATUS[0]}

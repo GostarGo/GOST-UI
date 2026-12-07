@@ -2028,3 +2028,9 @@ GPU-бинарник 8.99 MiB при цели 7 (1.6 MiB из этого — д�
 
 - CI: test-job сообщает имена упавших тестов аннотациями
 
+## [2.0.0-alpha.46] - 2026-12-07
+
+### Changed
+
+- CI: shell bash у test-job - Windows исполняет шаги PowerShell
+
