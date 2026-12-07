@@ -802,10 +802,18 @@ fn walk(
     }
 
     if let Some(background) = &node.style.background {
+        // Fractions meet pixels here, and only here: the gradient geometry is
+        // box-fractional (see `Paint::linear`), resolved against the LAYOUT box
+        // and moved by the same transform as the box itself. The CSS bridge
+        // emits (0..1); resolving nowhere used to paint the last stop across
+        // the whole box, because a 0..1 ramp spans one pixel.
         scene.push(Primitive::Fill {
             rect,
             radius,
-            paint: background.with_alpha(opacity),
+            paint: background
+                .clone()
+                .resolved(node.rect, own)
+                .with_alpha(opacity),
         });
     }
 

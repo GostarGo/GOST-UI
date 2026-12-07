@@ -37,7 +37,7 @@ use gost_core::style::{TextStyle, Weight};
 use gost_core::{
     Border, Color, Gradient, GradientStop, IconData, IconShape, Paint, PathData, Shadow,
 };
-use gost_render::{Primitive, Scene};
+use gost_render::{Primitive, Scene, build_scene};
 
 /// Size every corpus scene renders at: 160x120 keeps the pixel loops cheap
 /// while fitting a 3-stop gradient, a 12 px blur and 18 px text.
@@ -93,23 +93,39 @@ fn solid(color: u32) -> Paint {
     Paint::Solid(Color::hex(color))
 }
 
-fn linear(stops: Vec<(f32, u32)>) -> Paint {
-    Paint::Gradient(Gradient::Linear {
-        start: Point::new(0.0, 0.0),
-        end: Point::new(80.0, 0.0),
-        stops: stops
-            .into_iter()
-            .map(|(offset, color)| GradientStop::new(offset, Color::hex(color)))
-            .collect(),
-    })
-}
-
 fn scene_of(primitives: Vec<Primitive>) -> Scene {
     let mut scene = Scene::default();
     for primitive in primitives {
         scene.push(primitive);
     }
     scene
+}
+
+/// Builds a scene through the REAL pipeline instead of hand-pushed primitives.
+///
+/// Gradient cases need it: gradient geometry is box-fractional
+/// (`Paint::linear`), and fractions are resolved where the box is known —
+/// inside `build_scene`. A hand-pushed primitive bypasses the resolution, so
+/// its gradient would render flat, which proves nothing about either backend.
+fn scene_from_element(root: gost_core::Element) -> Scene {
+    let theme = gost_core::Theme::dark();
+    let mut tree = gost_core::UiTree::from_element(root);
+    let fonts = gost_text::FontRegistry::embedded();
+    let mut engine = gost_core::LayoutEngine::default();
+    engine
+        .layout(&mut tree, SCENE_SIZE, &fonts)
+        .expect("corpus scene layout");
+    build_scene(&tree, &theme)
+}
+
+/// A box filling most of the scene, for the gradient cases.
+fn gradient_box(paint: Paint) -> gost_core::Element {
+    gost_core::Element::new("grad-box")
+        .left(10.0)
+        .top(10.0)
+        .width(80.0)
+        .height(50.0)
+        .background(paint)
 }
 
 /// The corpus. Every case stands alone; the order is only for reading.
@@ -169,49 +185,45 @@ pub fn corpus() -> Vec<Case> {
             what: "three stops must interpolate along start->end, not jump",
             known: None,
             interior_limit: 0,
-            scene: scene_of(vec![fill(
-                base,
-                Corners::ZERO,
-                linear(vec![(0.0, 0x000000), (0.5, 0x808080), (1.0, 0xFFFFFF)]),
-            )]),
+            scene: scene_from_element(gradient_box(Paint::Gradient(Gradient::Linear {
+                start: Point::new(0.0, 0.0),
+                end: Point::new(1.0, 0.0),
+                stops: vec![
+                    GradientStop::new(0.0, Color::hex(0x000000)),
+                    GradientStop::new(0.5, Color::hex(0x808080)),
+                    GradientStop::new(1.0, Color::hex(0xFFFFFF)),
+                ],
+            }))),
         },
         Case {
             name: "radial-gradient",
             what: "two-stop radial falloff: the case a 3-stop shader map gets wrong",
             known: None,
             interior_limit: 0,
-            scene: scene_of(vec![fill(
-                base,
-                Corners::ZERO,
-                Paint::Gradient(Gradient::Radial {
-                    center: Point::new(50.0, 35.0),
-                    radius: 45.0,
-                    stops: vec![
-                        GradientStop::new(0.0, Color::hex(0xFFFFFF)),
-                        GradientStop::new(1.0, Color::hex(0x1D3557)),
-                    ],
-                }),
-            )]),
+            scene: scene_from_element(gradient_box(Paint::Gradient(Gradient::Radial {
+                center: Point::new(0.5, 0.5),
+                radius: 0.9,
+                stops: vec![
+                    GradientStop::new(0.0, Color::hex(0xFFFFFF)),
+                    GradientStop::new(1.0, Color::hex(0x1D3557)),
+                ],
+            }))),
         },
         Case {
             name: "sweep-gradient",
             what: "angular interpolation is where a hand-written shader breaks first",
             known: None,
             interior_limit: 0,
-            scene: scene_of(vec![fill(
-                base,
-                Corners::ZERO,
-                Paint::Gradient(Gradient::Sweep {
-                    center: Point::new(50.0, 35.0),
-                    start_angle: 0.0,
-                    end_angle: 360.0,
-                    stops: vec![
-                        GradientStop::new(0.0, Color::hex(0xE63946)),
-                        GradientStop::new(0.5, Color::hex(0x457B9D)),
-                        GradientStop::new(1.0, Color::hex(0xE63946)),
-                    ],
-                }),
-            )]),
+            scene: scene_from_element(gradient_box(Paint::Gradient(Gradient::Sweep {
+                center: Point::new(0.5, 0.5),
+                start_angle: 0.0,
+                end_angle: 360.0,
+                stops: vec![
+                    GradientStop::new(0.0, Color::hex(0xE63946)),
+                    GradientStop::new(0.5, Color::hex(0x457B9D)),
+                    GradientStop::new(1.0, Color::hex(0xE63946)),
+                ],
+            }))),
         },
         Case {
             name: "shadow",

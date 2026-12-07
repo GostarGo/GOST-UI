@@ -127,8 +127,8 @@ impl CpuRenderer {
         std::fs::write(path, bytes).map_err(RenderError::Io)
     }
 
-    fn fill_path(&mut self, path: &Path, paint: &CorePaint, rect: Rect) {
-        let Some(shader) = shader_for(paint, rect) else {
+    fn fill_path(&mut self, path: &Path, paint: &CorePaint, _rect: Rect) {
+        let Some(shader) = shader_for(paint) else {
             return;
         };
         let mut ts_paint = TsPaint {
@@ -643,7 +643,7 @@ fn to_ts_stops(stops: &[GradientStop]) -> Vec<tiny_skia::GradientStop> {
         .collect()
 }
 
-fn shader_for(paint: &CorePaint, rect: Rect) -> Option<Shader<'static>> {
+fn shader_for(paint: &CorePaint) -> Option<Shader<'static>> {
     match paint {
         CorePaint::Solid(color) => {
             if color.a == 0 {
@@ -653,7 +653,11 @@ fn shader_for(paint: &CorePaint, rect: Rect) -> Option<Shader<'static>> {
             }
         }
         CorePaint::Gradient(gradient) => {
-            let transform = Transform::from_translate(rect.x, rect.y);
+            // Gradient coordinates arrive ABSOLUTE: the scene resolved the
+            // box fractions against the layout box and moved them with it
+            // (`Paint::resolved`). Translating again would double-offset
+            // every gradient; this line existed while coords were ambiguous.
+            let transform = Transform::identity();
             match gradient {
                 Gradient::Linear { start, end, stops } => LinearGradient::new(
                     tiny_skia::Point::from_xy(start.x, start.y),

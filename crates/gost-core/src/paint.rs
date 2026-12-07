@@ -46,10 +46,20 @@ impl Paint {
         Self::Solid(color)
     }
 
+    /// A linear gradient between two points, given as FRACTIONS of the box
+    /// being painted: `(0.0, 0.0) -> (1.0, 0.0)` is "left edge to right edge",
+    /// regardless of where the box lands or how big it is.
+    ///
+    /// Fractions, not pixels, on purpose: a background is described before
+    /// layout runs, so nobody building one can know the box in pixels. The
+    /// scene resolves fractions when it knows the box (`build_scene`); the
+    /// backends only ever see resolved absolute coordinates.
     pub fn linear(start: Point, end: Point, stops: Vec<GradientStop>) -> Self {
         Self::Gradient(Gradient::Linear { start, end, stops })
     }
 
+    /// A radial gradient; `center` is a fraction of the box, `radius` a
+    /// fraction of the box's larger side. See [`Paint::linear`] for why.
     pub fn radial(center: Point, radius: f32, stops: Vec<GradientStop>) -> Self {
         Self::Gradient(Gradient::Radial {
             center,
@@ -58,6 +68,8 @@ impl Paint {
         })
     }
 
+    /// A conic gradient; `center` is a fraction of the box, angles are
+    /// degrees. See [`Paint::linear`] for why fractions.
     pub fn sweep(
         center: Point,
         start_angle: f32,
@@ -70,6 +82,58 @@ impl Paint {
             end_angle,
             stops,
         })
+    }
+
+    /// Resolves the gradient geometry from box fractions to the painted
+    /// space, using the paint-time transform.
+    ///
+    /// This is the ONE place fractions meet pixels: the box is known here, and
+    /// the same transform that moves the box moves its gradient. Doing this in
+    /// either backend would make the two disagree; doing it nowhere is how a
+    /// CSS `linear-gradient` used to paint its last stop across the whole box
+    /// (the 0..1 ramp spans one pixel) — found by rendering one.
+    #[must_use]
+    pub fn resolved(
+        self,
+        rect: crate::geometry::Rect,
+        transform: crate::paint::PaintTransform,
+    ) -> Self {
+        let at = |fraction: Point| {
+            transform.apply_point(Point::new(
+                rect.x + fraction.x * rect.width,
+                rect.y + fraction.y * rect.height,
+            ))
+        };
+        match self {
+            Self::Solid(color) => Self::Solid(color),
+            Self::Gradient(Gradient::Linear { start, end, stops }) => {
+                Self::Gradient(Gradient::Linear {
+                    start: at(start),
+                    end: at(end),
+                    stops,
+                })
+            }
+            Self::Gradient(Gradient::Radial {
+                center,
+                radius,
+                stops,
+            }) => Self::Gradient(Gradient::Radial {
+                center: at(center),
+                radius: transform.length(radius * rect.width.max(rect.height)),
+                stops,
+            }),
+            Self::Gradient(Gradient::Sweep {
+                center,
+                start_angle,
+                end_angle,
+                stops,
+            }) => Self::Gradient(Gradient::Sweep {
+                center: at(center),
+                start_angle,
+                end_angle,
+                stops,
+            }),
+        }
     }
 
     pub fn with_alpha(&self, alpha: f32) -> Self {
